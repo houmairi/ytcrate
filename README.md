@@ -36,6 +36,15 @@ yt-dlp if present.
   (`ytcrate/analyse.py`, a port of Mixxx's GPL code): on 1060 tracks, 99% had the
   same BPM and key as in Mixxx (2026-12-18). Once Mixxx has analysed the file, its
   values are shown. Tracks over 20 minutes are left out.
+- **Mixes with this track** (right-click a track with BPM and key): only the
+  tracks in the list that fit it stay; "Show all" or opening another list brings
+  back the rest. A track fits when its key is the same, the relative major/minor
+  or one step around the Camelot wheel (12 is next to 1), and its BPM is within
+  ±6 % of the track's, of half or of double it. Tracks without BPM or key are not
+  guessed: the bar above the list says how many were left out, and its "Find BPM
+  and key" button analyses them (they show up if they fit). The Key column shows
+  the Camelot code first (`8A Am`). Ctrl+A, "Download missing" and moving rows in
+  a crate act on the tracks that show.
 - **Similar tracks** (right-click a track): a "song radio" of about 25 tracks,
   merged from YouTube's automatic mix of the track (`RD<video id>`) and the mixes
   of two tracks by other artists from it, at most 4 per channel, without the
