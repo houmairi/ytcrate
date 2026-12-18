@@ -491,3 +491,106 @@ def test_sync_mixxx_command(tmp_path, capsys):
         app_module.mixxx_sync.running = running
     assert playlist(db, "ytcrate: Set") == ["A"]
     assert "1 crates in Mixxx, 1 new tracks" in capsys.readouterr().out
+
+
+def test_genre_playlist_downloads_get_the_genre_tag(window):
+    from ytcrate.library import flac_tags
+
+    window.open_genre("Afro House")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    window.open_genre_playlist(0)
+    window.wait(lambda: window.tracks)
+    window.activate(0)
+    window.wait()
+    path = window.music / "Followed" / "Mix 0" / "00000000001.flac"
+    assert flac_tags(path)["genre"] == "Afro House"  # over yt-dlp's "Music"
+    assert window.table.item(0, app_module.GENRE).text() == "Afro House"
+    assert window.table.item(1, app_module.GENRE).text() == "Afro House"  # what it will get
+    assert window.statusBar().currentMessage() == "Ready: 00000000001.flac"
+    # a search result has no genre: YouTube's category stays in the file, shown as none
+    window.show_tracks([yt.Track("search00001", "Found 1")])
+    window.activate(0)
+    window.wait()
+    assert flac_tags(window.music / "YouTube" / "search00001.flac")["genre"] == "Music"
+    assert window.table.item(0, app_module.GENRE).text() == ""
+
+
+def saved_replaced(tmp_path):
+    """What the next run would know about genres "Set genre…" replaced (make_window's settings)."""
+    import json
+
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    return json.loads(settings.value("replaced_genres", "{}", type=str))
+
+
+def test_set_genre_of_several_files_asks_before_overwriting(window, tmp_path):
+    import sqlite3
+
+    from test_mixxx_sync import SCHEMA
+    from ytcrate.library import flac_tags, set_genre
+
+    window.show_tracks(tracks(4))
+    window.download(window.tracks[:3])
+    window.wait()
+    paths = [window.library.path(t.id) for t in window.tracks]
+    set_genre(paths[0], "Soul")  # a genre of its own, from elsewhere
+    window.library.genres.pop(paths[0])
+    asked = []
+    window.ask_overwrite = lambda clash, genre, total: asked.append((clash, genre, total))  # None: cancel
+    assert window.set_genre(window.tracks, "Techno") == 0
+    assert asked == [(["Soul"], "Techno", 3)] and flac_tags(paths[1])["genre"] == "Music"
+
+    window.ask_overwrite = lambda *_: False  # keep theirs
+    assert window.set_genre(window.tracks, "  Techno ") == 2  # the 4th has no file
+    assert [flac_tags(p)["genre"] for p in paths[:3]] == ["Soul", "Techno", "Techno"]
+    assert [window.table.item(r, app_module.GENRE).text() for r in range(3)] == ["Soul", "Techno", "Techno"]
+    assert window.index.get(window.tracks[1].id) is not None and window.index.get(window.tracks[1].id)["genre"] == "Techno"
+
+    # Mixxx knows the files with YouTube's category and the old genre: they follow once it is closed
+    db = tmp_path / "mixxxdb.sqlite"
+    connection = sqlite3.connect(db)
+    connection.executescript(SCHEMA)
+    for number, (path, genre) in enumerate(zip(paths[:3], ["Soul", "Music", "Music"]), 1):
+        connection.execute("INSERT INTO track_locations (id, location) VALUES (?, ?)", (number, path))
+        connection.execute("INSERT INTO library (id, location, genre) VALUES (?, ?, ?)", (number, number, genre))
+    connection.commit()
+    connection.close()
+    window.mixxx_running = lambda: True
+    window.ask_overwrite = lambda *_: True
+    assert window.set_genre(window.tracks[:1], "Deep House") == 1
+    assert not window.sync_mixxx()
+    assert saved_replaced(tmp_path) == {paths[0]: "Soul"}  # ytcrate may quit before Mixxx
+    window.mixxx_running = lambda: False
+    assert window.mixxx_pending and window.sync_mixxx()
+    assert window.replaced_genres == {} and saved_replaced(tmp_path) == {}
+    assert sqlite3.connect(db).execute("SELECT genre FROM library ORDER BY id").fetchall() == [
+        ("Deep House",), ("Techno",), ("Techno",)]
+    assert window.set_genre(window.tracks[:1], "Deep House") == 0  # already: nothing asked or written
+
+
+def test_set_genre_dialog(window, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    window.show_tracks(tracks(2))
+    window.download(window.tracks)
+    window.wait()
+    window.tracks[0].genre = "Amapiano"
+    seen = {}
+
+    def get_item(parent, title, label, items, current, editable):
+        seen.update(label=label, preset=items[current], editable=editable)
+        return "Lo-Fi", True
+
+    monkeypatch.setattr(QInputDialog, "getItem", get_item)
+    window.ask_genre(window.tracks)
+    assert seen == {"label": "Genre for 2 files:", "preset": "Amapiano", "editable": True}
+    assert [window.table.item(r, app_module.GENRE).text() for r in range(2)] == ["Lo-Fi", "Lo-Fi"]
+
+
+def test_set_genre_in_the_context_menu_only_for_files(window):
+    window.show_tracks(tracks(3))
+    window.download(window.tracks[:2])
+    window.wait()
+    texts = [[a.text() for a in window.track_menu(rows).actions()] for rows in ([0, 1, 2], [0], [2])]
+    assert "Set genre of 2 files…" in texts[0] and "Set genre…" in texts[1]
+    assert not any("genre" in a for a in texts[2])

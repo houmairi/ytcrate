@@ -12,6 +12,9 @@ order) and as a Mixxx playlist of the same name (keeps the crate's order). Rules
 - A file Mixxx has not scanned yet gets its track_locations / library rows here, with the
   tags ytcrate can read; header_parsed = 0 makes Mixxx read the file's tags again when it
   loads the track, and its analysis adds BPM and key.
+- Genres: Mixxx does not read the tags of a track it knows again on a rescan, so the genre
+  ytcrate wrote into a file goes into Mixxx's library.genre too, but only over an empty
+  genre, a YouTube category (yt-dlp's "Music") or the genre ytcrate replaced in the file.
 """
 
 import os
@@ -21,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .library import flac_info, flac_tags
+from .library import flac_info, flac_tags, real_genre
 
 PREFIX = "ytcrate: "
 BACKUP_FOLDER = "ytcrate-backups"  # next to mixxxdb.sqlite
@@ -54,6 +57,7 @@ class Result:
     crates: int = 0  # ytcrate crates in Mixxx after the sync
     added: int = 0  # tracks put into Mixxx's library
     removed: int = 0  # Mixxx crates/playlists of deleted ytcrate crates
+    genres: int = 0  # tracks whose genre was set in Mixxx
     backup: Path | None = None
 
 
@@ -85,8 +89,14 @@ def entries(crate, file_of=None) -> list[Entry]:
     return found
 
 
-def sync(db: Path, wanted: dict[str, list[Entry]], is_running=None) -> Result:
+def sync(
+    db: Path, wanted: dict[str, list[Entry]], is_running=None,
+    genres: dict[str, str] | None = None, replaced: dict[str, str] | None = None,
+) -> Result:
     """Make Mixxx's "ytcrate: …" crates and playlists match wanted (crate name -> tracks).
+
+    genres: file path -> the genre in its tags, for Mixxx's genre column; replaced: file
+    path -> the genre ytcrate overwrote in that file (Mixxx may still show it).
 
     Raises Running if Mixxx runs, Error if the database can't be written; a missing
     database (Mixxx never started) is left alone.
@@ -103,7 +113,7 @@ def sync(db: Path, wanted: dict[str, list[Entry]], is_running=None) -> Result:
         raise Error(str(e)) from e
     try:
         _check_schema(connection)
-        plan = _Plan(connection, wanted)
+        plan = _Plan(connection, wanted, genres or {}, replaced or {})
         result = Result(crates=len(wanted))
         if not plan.changes():
             return result
@@ -113,6 +123,7 @@ def sync(db: Path, wanted: dict[str, list[Entry]], is_running=None) -> Result:
         connection.execute("BEGIN IMMEDIATE")
         try:
             result.added, result.removed = plan.apply()
+            result.genres = len(plan.genres_to_set)
             connection.execute("COMMIT")
         except BaseException:
             connection.execute("ROLLBACK")
@@ -174,6 +185,9 @@ class _Plan:
     """What Mixxx has now and what has to change."""
     db: sqlite3.Connection
     wanted: dict[str, list[Entry]]
+    genres: dict[str, str] = field(default_factory=dict)  # path -> genre in the file
+    replaced: dict[str, str] = field(default_factory=dict)  # path -> genre ytcrate overwrote
+    genres_to_set: dict[int, str] = field(default_factory=dict)  # library id -> genre
     tracks: dict[str, int | None] = field(default_factory=dict)  # path -> library id (None: new)
     locations: dict[str, int] = field(default_factory=dict)  # path -> track_locations id
     revive: set[int] = field(default_factory=set)  # library ids Mixxx hid or found missing
@@ -193,6 +207,25 @@ class _Plan:
         ):
             if isinstance(name, str) and name.startswith(PREFIX):
                 self.playlists.setdefault(name, []).append(pid)
+        if any(map(real_genre, self.genres.values())):
+            self._plan_genres()
+
+    def _plan_genres(self):
+        known = {}  # location -> (library id, genre)
+        for location, track, genre in self.db.execute(
+            "SELECT t.location, l.id, l.genre FROM library l JOIN track_locations t ON l.location = t.id"
+            " ORDER BY l.id DESC"
+        ):
+            known[location] = (track, genre or "")
+        for path, genre in self.genres.items():
+            genre = real_genre(genre)
+            found = known.get(path) or known.get(os.path.realpath(path))
+            if not genre or found is None:
+                continue
+            track, current = found
+            old = self.replaced.get(path)
+            if current != genre and (not real_genre(current) or current == old):
+                self.genres_to_set[track] = genre
 
     def _find(self, path):
         self.tracks[path] = None
@@ -217,7 +250,7 @@ class _Plan:
         return list(dict.fromkeys(self.tracks[e.path] for e in entries))
 
     def changes(self) -> bool:
-        if self.revive or any(v is None for v in self.tracks.values()):
+        if self.revive or self.genres_to_set or any(v is None for v in self.tracks.values()):
             return True
         names = {PREFIX + name for name in self.wanted}
         if set(self.crates) - names or set(self.playlists) - names:
@@ -247,6 +280,9 @@ class _Plan:
             if track is None:
                 self.tracks[path] = self._add_track(details[path])
                 added += 1
+        self.db.executemany(
+            "UPDATE library SET genre = ? WHERE id = ?", [(g, t) for t, g in self.genres_to_set.items()]
+        )
         for track in self.revive:
             self.db.execute("UPDATE library SET mixxx_deleted = 0 WHERE id = ?", (track,))
             self.db.execute(
@@ -354,7 +390,7 @@ class _Plan:
         ).lastrowid
 
 
-def sync_crates(db: Path, crate_list, file_of=None, is_running=None) -> Result:
+def sync_crates(db: Path, crate_list, file_of=None, is_running=None, genres=None, replaced=None) -> Result:
     """sync() for a list of crates.Crate."""
-    return sync(db, {c.name: entries(c, file_of) for c in crate_list}, is_running)
+    return sync(db, {c.name: entries(c, file_of) for c in crate_list}, is_running, genres, replaced)
 

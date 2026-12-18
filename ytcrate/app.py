@@ -19,15 +19,15 @@ from PySide6.QtWidgets import (
 )
 
 from . import crates, index, mixxx_sync, yt
-from .library import Library, flac_tags, video_id
+from .library import Library, flac_tags, real_genre, video_id
 
 PARALLEL = 2
 ATTEMPTS = 8
 RETRY_PAUSE_MS = 1000
 BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
-STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY = range(6)
-HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key"]
+STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY, GENRE = range(7)
+HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key", "Genre"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
@@ -144,6 +144,8 @@ class Window(QMainWindow):
         self.mixxx = index.Mixxx(mixxx_db or index.MIXXX_DB)
         self.mixxx_running = mixxx_sync.running
         self.mixxx_pending = True  # crates not written into Mixxx's library yet
+        # file -> the genre "Set genre…" overwrote, until Mixxx has the new one (kept across runs)
+        self.replaced_genres: dict[str, str] = self._load_replaced()
         self.read_mixxx()
         self.tracks: list[yt.Track] = []
         self.current: yt.Playlist | None = None  # the playlist in the track table
@@ -683,11 +685,14 @@ class Window(QMainWindow):
             return True
         db = self.mixxx.db
         try:
-            result = mixxx_sync.sync_crates(db, self.crates.values(), self.library.path, self.mixxx_running)
+            result = mixxx_sync.sync_crates(
+                db, self.crates.values(), self.library.path, self.mixxx_running,
+                self.library.genres, self.replaced_genres,
+            )
         except mixxx_sync.Running:
-            self.mixxx_label.setText("Mixxx: crates go in once it is closed")
+            self.mixxx_label.setText("Mixxx: crates and genres go in once it is closed")
             self.mixxx_label.setToolTip(
-                "Mixxx keeps its library in memory, so ytcrate writes its crates into "
+                "Mixxx keeps its library in memory, so ytcrate writes its crates and genres into "
                 f"{db} only while Mixxx is closed."
             )
             self.mixxx_timer.start()
@@ -699,6 +704,9 @@ class Window(QMainWindow):
             return False
         self.mixxx_pending = False
         self.mixxx_timer.stop()
+        if self.replaced_genres and db.is_file():  # Mixxx has the new genres now
+            self.replaced_genres.clear()
+            self._save_replaced()
         if not db.is_file():
             self.mixxx_label.setText("")
             self.mixxx_label.setToolTip("")
@@ -710,9 +718,20 @@ class Window(QMainWindow):
         self.mixxx_label.setToolTip(tip)
         if result.changed:
             added = f", {result.added} new tracks in its library" if result.added else ""
-            self.statusBar().showMessage(f"Crates written into Mixxx{added}")
+            genres = f", {result.genres} genres" if result.genres else ""
+            self.statusBar().showMessage(f"Crates written into Mixxx{added}{genres}")
         self.read_mixxx()
         return True
+
+    def _load_replaced(self) -> dict[str, str]:
+        try:
+            data = json.loads(self.settings.value("replaced_genres", "{}", type=str))
+        except ValueError:
+            return {}
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def _save_replaced(self):
+        self.settings.setValue("replaced_genres", json.dumps(self.replaced_genres))
 
     def crate_menu(self, position):
         item = self.crate_list.itemAt(position)
@@ -985,7 +1004,7 @@ class Window(QMainWindow):
         self.table.setRowCount(len(tracks))
         for row, track in enumerate(tracks):
             length = f"{track.duration // 60}:{track.duration % 60:02d}" if track.duration else ""
-            for column, text in enumerate(("", track.title, track.channel, length, "", "")):
+            for column, text in enumerate(("", track.title, track.channel, length, "", "", "")):
                 self.table.setItem(row, column, QTableWidgetItem(text))
             self.table.item(row, BPM).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.refresh()
@@ -1015,6 +1034,8 @@ class Window(QMainWindow):
             bpm, key = self.bpm_key(track) or (None, "")
             self.table.item(row, BPM).setText(index.format_bpm(bpm))
             self.table.item(row, KEY).setText(key)
+            path = self.library.path(track.id)
+            self.table.item(row, GENRE).setText(self.library.genre(path) if path else track.genre)
             for column in range(len(HEADERS)):
                 self.table.item(row, column).setToolTip(tip)
         missing = len(self.missing_tracks())
@@ -1030,8 +1051,10 @@ class Window(QMainWindow):
 
     def context_menu(self, position):
         rows = self.table.rows()
-        if not rows:
-            return
+        if rows:
+            self.track_menu(rows).exec(self.table.viewport().mapToGlobal(position))
+
+    def track_menu(self, rows) -> QMenu:
         menu = QMenu(self)
         menu.addAction("Download", self.download_selected)
         selected = [self.tracks[row] for row in rows]
@@ -1046,13 +1069,102 @@ class Window(QMainWindow):
             menu.addAction("Remove from crate", self.remove_from_crate)
             menu.addAction("Move up", lambda: self.move_selected(-1))
             menu.addAction("Move down", lambda: self.move_selected(1))
+        on_disk = [t for t in selected if self.library.path(t.id)]
+        if on_disk:
+            several = f" of {len(on_disk)} files" if len(on_disk) > 1 else ""
+            menu.addAction(f"Set genre{several}…", lambda: self.ask_genre(on_disk))
         track, path = self.tracks[rows[0]], self.file_of_row(rows[0])
         menu.addAction("Similar tracks", lambda: self.open_radio(track))
         menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(track.url)))
         if path:
             folder = QUrl.fromLocalFile(str(Path(path).parent))
             menu.addAction("Open folder", lambda: QDesktopServices.openUrl(folder))
-        menu.exec(self.table.viewport().mapToGlobal(position))
+        return menu
+
+    # ---- genre tags ----------------------------------------------------------
+
+    def ask_genre(self, tracks):
+        """ "Set genre…": pick or type a genre for the files of these tracks."""
+        paths = [p for t in tracks if (p := self.library.path(t.id))]
+        if not paths:
+            return
+        current = [self.library.genre(p) for p in paths]
+        preset = next(filter(None, current), "") or next((t.genre for t in tracks if t.genre), "")
+        known = {real_genre(g) for g in self.library.genres.values()}
+        choices = sorted({*yt.GENRES, *filter(None, known), *filter(None, [preset])}, key=str.lower)
+        label = f"Genre for {len(paths)} files:" if len(paths) > 1 else f"Genre for {Path(paths[0]).name}:"
+        genre, ok = QInputDialog.getItem(
+            self, "Set genre", label, choices, choices.index(preset) if preset else -1, True
+        )
+        if ok:
+            self.set_genre(tracks, genre)
+
+    def ask_overwrite(self, clash: list[str], genre: str, total: int) -> bool | None:
+        """Some files have a genre of their own: overwrite (True), keep it (False), cancel (None)."""
+        counts = {}
+        for old in clash:
+            counts[old] = counts.get(old, 0) + 1
+        have = ", ".join(f"{g} ({n})" if n > 1 else g for g, n in counts.items())
+        files = "1 file has" if len(clash) == 1 else f"{len(clash)} files have"
+        box = QMessageBox(QMessageBox.Icon.Question, "Set genre",
+                          f"{files} a genre already: {have}.\nSet \"{genre}\" there too?", parent=self)
+        overwrite = box.addButton("Overwrite", QMessageBox.ButtonRole.YesRole)
+        keep = box.addButton("Keep theirs", QMessageBox.ButtonRole.NoRole) if total > len(clash) else None
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(keep or overwrite)
+        box.exec()
+        if box.clickedButton() is overwrite:
+            return True
+        return False if keep is not None and box.clickedButton() is keep else None
+
+    def set_genre(self, tracks, genre: str, overwrite: bool | None = None) -> int:
+        """Write the genre into the tracks' files. A file with a genre of its own (not just
+        YouTube's category) is only changed if overwrite is True; None asks. Returns how many."""
+        genre = " ".join(genre.split())
+        files = [(t, p) for t in tracks if (p := self.library.path(t.id))]
+        if not genre or not files:
+            return 0
+        clash = [old for _, p in files if (old := self.library.genre(p)) not in ("", genre)]
+        if clash and overwrite is None:
+            overwrite = self.ask_overwrite(clash, genre, len(files))
+            if overwrite is None:
+                return 0
+        written, failed = 0, []
+        for track, path in files:
+            old = self.library.genre(path)
+            if old == genre or (old and not overwrite):
+                continue
+            try:
+                self.library.set_genre(path, genre)
+            except (OSError, ValueError) as e:
+                failed.append(f"{Path(path).name}: {e}")
+                continue
+            if old:
+                self.replaced_genres.setdefault(path, old)
+            self.index.set_genre(track.id, genre)
+            written += 1
+        self._save_replaced()
+        if failed:
+            self.statusBar().showMessage(f"Genre not written into {len(failed)} files: {failed[0]}")
+        else:
+            self.statusBar().showMessage(f"Genre \"{genre}\" written into {written} files")
+        if written:
+            self.crates_changed()  # Mixxx's genre column follows while it is closed
+        self.refresh()
+        return written
+
+    def _tag_download(self, track, path) -> str:
+        """A track from a genre playlist gets that genre, unless the file has one of its own.
+        Returns why it could not be written, else ""."""
+        self.library.genres.pop(path, None)  # a new file: read its tags again
+        if not track.genre or self.library.genre(path):
+            return ""
+        try:
+            self.library.set_genre(path, track.genre)
+        except (OSError, ValueError) as e:
+            return f"genre not written: {e}"
+        self.crates_changed()  # a file Mixxx knew from an earlier download: its genre too
+        return ""
 
     # ---- downloads ---------------------------------------------------------
 
@@ -1128,13 +1240,14 @@ class Window(QMainWindow):
             if path and Path(path).exists():
                 self.state.pop(track.id, None)
                 self.library.files[track.id] = path
+                problem = self._tag_download(track, path)
                 self.index.add(track, path, self.mixxx.get(path))
                 if yt.uses_archive(track):
                     self.library.archived.add(track.id)
                 for crate in self.crates.values():  # its path into the M3U
                     if track.id in crate.ids():
                         self._save_crate(crate, show=False)
-                self.statusBar().showMessage(f"Ready: {Path(path).name}")
+                self.statusBar().showMessage(f"Ready: {Path(path).name}" + (f" ({problem})" if problem else ""))
             elif attempt < ATTEMPTS and yt.worth_retrying(error):
                 self._retry(track, attempt + 1)
             else:
@@ -1199,7 +1312,7 @@ def sync_mixxx(music: Path, db: Path = index.MIXXX_DB) -> int:
     library = Library(music)
     library.scan()
     try:
-        result = mixxx_sync.sync_crates(db, crates.load_all(music), library.path)
+        result = mixxx_sync.sync_crates(db, crates.load_all(music), library.path, genres=library.genres)
     except mixxx_sync.Error as e:
         print(f"Crates not written into Mixxx: {e}", file=sys.stderr)
         return 1
@@ -1207,7 +1320,8 @@ def sync_mixxx(music: Path, db: Path = index.MIXXX_DB) -> int:
         print(f"No Mixxx library at {db} yet: start Mixxx once first", file=sys.stderr)
         return 1
     print(f"{result.crates} crates in Mixxx" + (
-        f", {result.added} new tracks, {result.removed} removed, backup {result.backup}"
+        f", {result.added} new tracks, {result.removed} removed, {result.genres} genres,"
+        f" backup {result.backup}"
         if result.changed else ", nothing changed"
     ))
     return 0
