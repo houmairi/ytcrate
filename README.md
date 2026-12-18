@@ -1,7 +1,7 @@
 # ytcrate
 
-Search YouTube, your own playlists and playlists by genre, download with a double-click, drag the
-track onto a Mixxx deck.
+Search YouTube, your own playlists, playlists by genre and tracks similar to a
+song, download with a double-click, drag the track onto a Mixxx deck.
 
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
@@ -25,6 +25,13 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
   channel, source playlist or search, genre, file, BPM and key. BPM and key
   come from Mixxx's library (`~/.mixxx/mixxxdb.sqlite`, opened read-only, safe
   while Mixxx runs) and show as columns; they are not computed by ytcrate.
+- **Similar tracks** (right-click a track): a "song radio" of about 25 tracks,
+  merged from YouTube's automatic mix of the track (`RD<video id>`) and the mixes
+  of two tracks by other artists from it, at most 4 per channel, without the
+  track itself. Takes about 4 s. For a file already in `~/Music`, drop it on the
+  window (from Mixxx or a file manager) or paste its path into the search field:
+  the video id comes from its `purl` tag. Downloads go to `~/Music/YouTube/`
+  like search results.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
 - "✓ ready" is found through the YouTube link in the FLAC tags (`purl`), so

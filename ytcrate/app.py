@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import index, yt
-from .library import Library
+from .library import Library, flac_tags, video_id
 
 PARALLEL = 2
 ATTEMPTS = 8
@@ -82,6 +82,7 @@ class Window(QMainWindow):
         self.queue: deque[yt.Track] = deque()
         self.running: dict[str, QProcess] = {}
         self.listing: QProcess | None = None
+        self.radio_processes: list[QProcess] = []  # the extra mixes of a track radio
         self.playlists_process: QProcess | None = None
         self.genre_playlists: list[yt.Playlist] = []
         self.genre_heading = ""
@@ -90,6 +91,7 @@ class Window(QMainWindow):
         self.paused = False  # between two bulk downloads
         self.temp = Path(tempfile.mkdtemp(prefix="ytcrate-"))
         self._build()
+        self.setAcceptDrops(True)  # a file from Mixxx or ~/Music: its similar tracks
         self.load_playlists()
 
     # ---- window ---------------------------------------------------------
@@ -98,7 +100,7 @@ class Window(QMainWindow):
         self.setWindowTitle("ytcrate")
         self.resize(1000, 650)
 
-        self.search = QLineEdit(placeholderText="Search YouTube or paste a link, then Enter")
+        self.search = QLineEdit(placeholderText="Search YouTube, paste a link or a file, then Enter")
         self.search.setClearButtonEnabled(True)
         self.search.returnPressed.connect(self.run_search)
         self.missing = QPushButton("Download missing")
@@ -276,6 +278,10 @@ class Window(QMainWindow):
         if not text:
             return
         self._select_only()
+        seed = self.file_seed(text)
+        if seed is not None:
+            self.open_radio(seed)
+            return
         url = yt.playlist_link(text)
         if url is None:
             self._load_tracks(yt.search_url(text), f"Search: {text}", None)
@@ -491,9 +497,7 @@ class Window(QMainWindow):
         self._load_tracks(playlist.url, playlist.title, playlist, from_genre=True)
 
     def back_to_genre(self):
-        if self.listing is not None:
-            _kill(self.listing)
-            self.listing = None
+        self._stop_listing()
         self.back.hide()
         self.stack.setCurrentWidget(self.results)
         self._show_follow_button()
@@ -503,10 +507,7 @@ class Window(QMainWindow):
 
     def _load_tracks(self, url, heading, playlist: yt.Playlist | None, from_genre=False):
         """List a playlist (or a search if playlist is None) into the track table."""
-        # Only the newest request may fill the table
-        if self.listing is not None:
-            _kill(self.listing)
-            self.listing = None
+        self._stop_listing()
         self.current = playlist
         self.heading.setText(f"{heading} …")
         self.back.setVisible(from_genre and bool(self.genre_playlists))
@@ -532,6 +533,107 @@ class Window(QMainWindow):
             self.heading.setText(f"{heading}: {message}")
 
         self.listing = self._run(yt.list_args(url), done, failed)
+
+    def _stop_listing(self):
+        """Only the newest request may fill the table."""
+        for process in [self.listing, *self.radio_processes]:
+            _kill(process)
+        self.listing = None
+        self.radio_processes = []
+
+    # ---- track radio --------------------------------------------------------
+
+    def open_radio(self, seed: yt.Track):
+        """Similar tracks: the seed's YouTube mix, then the mixes of a few tracks by
+        other artists from it, merged into one list."""
+        self._stop_listing()
+        self.current = None
+        heading = f"Similar to: {seed.title}"
+        self.heading.setText(f"{heading} …")
+        self.back.hide()
+        self.show_tracks([])
+        mixes: dict[str, list[yt.Track]] = {}
+        order = [seed.id]
+
+        def finish():
+            tracks = yt.mix_radio(seed, [mixes.get(vid, []) for vid in order])
+            for track in tracks:
+                track.source = yt.radio_url(seed.id)
+            self.heading.setText(f"{heading} ({len(tracks)} tracks)" if tracks else f"{heading}: none found")
+            self.show_tracks(tracks)
+
+        def extra_done(process, vid, out=None):
+            if out is not None:
+                try:
+                    mixes[vid] = yt.parse_tracks(out)
+                except (ValueError, KeyError):
+                    pass
+            if process in self.radio_processes:
+                self.radio_processes.remove(process)
+                if not self.radio_processes:
+                    finish()
+
+        def first(out):
+            self.listing = None
+            mixes[seed.id] = mix = yt.parse_tracks(out)
+            if not seed.channel:  # a file: the mix names the seed's channel
+                seed.channel = next((t.channel for t in mix if t.id == seed.id), "")
+            extra = yt.radio_seeds(seed, mix)
+            if not extra:
+                finish()
+                return
+            for track in extra:
+                order.append(track.id)
+                holder = []
+                process = self._run(
+                    yt.radio_args(track.id),
+                    lambda out, h=holder, vid=track.id: extra_done(h[0], vid, out),
+                    lambda _, h=holder, vid=track.id: extra_done(h[0], vid),
+                )
+                holder.append(process)
+                self.radio_processes.append(process)
+
+        def failed(message):
+            self.listing = None
+            self.heading.setText(f"{heading}: {message}")
+
+        self.listing = self._run(yt.radio_args(seed.id), first, failed)
+
+    def file_seed(self, text) -> yt.Track | None:
+        """A track for a FLAC file (path or file:// link) that has its YouTube id in "purl"."""
+        text = text.strip()
+        path = QUrl(text).toLocalFile() if text.startswith("file:") else text
+        if not path.lower().endswith(".flac") or not Path(path).expanduser().is_file():
+            return None
+        path = str(Path(path).expanduser())
+        vid = video_id(path)
+        if vid is None:
+            self.statusBar().showMessage(f"No YouTube link in the tags of {Path(path).name}")
+            return None
+        tags = flac_tags(path)
+        return yt.Track(vid, tags.get("title") or Path(path).stem, tags.get("artist", ""))
+
+    def dragEnterEvent(self, event):
+        # Not our own rows: those already have "Similar tracks" in their menu
+        if event.source() is None and any(self._dropped_seed_paths(event)):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        for path in self._dropped_seed_paths(event):
+            seed = self.file_seed(path)
+            if seed is not None:
+                event.acceptProposedAction()
+                self._select_only()
+                self.open_radio(seed)
+                return
+
+    @staticmethod
+    def _dropped_seed_paths(event):
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        return [u.toLocalFile() for u in urls if u.toLocalFile().lower().endswith(".flac")]
 
     # ---- table -----------------------------------------------------------
 
@@ -593,6 +695,7 @@ class Window(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Download", self.download_selected)
         track, path = self.tracks[rows[0]], self.file_of_row(rows[0])
+        menu.addAction("Similar tracks", lambda: self.open_radio(track))
         menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(track.url)))
         if path:
             folder = QUrl.fromLocalFile(str(Path(path).parent))
@@ -705,7 +808,7 @@ class Window(QMainWindow):
         self.queue.clear()
         processes = [
             *self.running.values(), self.listing, self.playlists_process,
-            self.genre_process, *self.count_processes,
+            self.genre_process, *self.count_processes, *self.radio_processes,
         ]
         self.running.clear()
         for process in processes:

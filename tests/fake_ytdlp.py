@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Stands in for yt-dlp: fails with the messages in $FAKE_ERRORS first, then works."""
+import hashlib
 import json
 import os
 import sys
@@ -23,6 +24,19 @@ if "-J" in args:
              "title": f"Mix {n}", "channel": "Curator"}
             for n, pid in enumerate([f"PL{n:03d}" for n in range(24)] + ["PLbroken"])
         ]
+    elif "list=RD" in urls[0]:  # a mix: the seed, 12 by its artist, then 48 by others
+        vid = urls[0].split("v=")[1][:11]
+        if vid.startswith("broken"):
+            sys.exit(f"ERROR: [youtube:tab] RD{vid}: This playlist type is unviewable.")
+        tag = hashlib.md5(vid.encode()).hexdigest()[:4]  # ids of its own per mix
+        limit = int(args[args.index("-I") + 1].lstrip(":")) if "-I" in args else 61
+        entries = [{"id": vid, "title": f"Seed {vid}", "channel": f"Artist {vid}"}]
+        entries += [{"id": f"{tag}s{n:06d}", "title": f"Same {vid} {n}", "channel": f"Artist {vid}"}
+                    for n in range(12)]
+        entries += [{"id": f"{tag}o{n:06d}", "title": f"Other {vid} {n}", "channel": f"Band {tag}{n}"}
+                    for n in range(48)]
+        print(json.dumps({"id": f"RD{vid}", "title": f"Mix - {vid}", "entries": entries[:limit]}))
+        sys.exit()
     elif "list=" in urls[0]:
         entries = [{"id": f"{n:011d}", "title": f"Track {n}"} for n in range(1, 4)]
         pid = urls[0].split("list=")[1]
