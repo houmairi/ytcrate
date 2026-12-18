@@ -7,6 +7,7 @@ a Mixxx deck.
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
     ./ytcrate.sh --sync-mixxx   # only write the crates into Mixxx (while it is closed)
+    python3 -m ytcrate.update   # only update ytcrate
     python3 -m pytest       # tests
 
 Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
@@ -74,3 +75,11 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
 - The channel is set in `ytcrate/yt.py` (`CHANNEL`).
+- **Updates**: ytcrate runs from this git checkout. At start and every 6 hours it
+  fetches `main` from GitHub in the background and installs what is new (a
+  fast-forward); "Updated: restart" at the bottom right starts the new version,
+  otherwise the next start does. Before installing, the new version is tried in
+  a temporary folder; if it does not start here (e.g. a package is missing), the
+  old one stays. Nothing is installed while the checkout is on another branch or
+  has changed files or own commits; the status bar says so. Options: "Update
+  automatically" (on by default) and "Check for updates now".

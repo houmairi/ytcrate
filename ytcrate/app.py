@@ -9,7 +9,8 @@ from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QByteArray, QItemSelectionModel, QMimeData, QProcess, QSettings, QSize, Qt, QTimer, QUrl,
+    QByteArray, QItemSelectionModel, QMimeData, QProcess, QProcessEnvironment, QSettings, QSize,
+    Qt, QTimer, QUrl,
 )
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mixxx_sync, yt
+from . import crates, index, mixxx_sync, update, yt
 from .library import Library, flac_tags, real_genre, video_id
 
 PARALLEL = 2
@@ -32,6 +33,7 @@ COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
+UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
 
 
 def dragged_tracks(data: QMimeData) -> list[yt.Track]:
@@ -161,6 +163,8 @@ class Window(QMainWindow):
         self.genre_heading = ""
         self.genre_process: QProcess | None = None
         self.count_processes: list[QProcess] = []
+        self.update_process: QProcess | None = None
+        self.restart = False  # main() starts ytcrate again after the window has closed
         self.paused = False  # between two bulk downloads
         self.temp = Path(tempfile.mkdtemp(prefix="ytcrate-"))
         self._build()
@@ -193,6 +197,12 @@ class Window(QMainWindow):
         menu.addAction(self.cookies)
         menu.addAction("Reload playlists and music folder", self.reload)
         menu.addAction("Cancel waiting downloads", self.cancel_waiting)
+        menu.addSeparator()
+        self.auto_update = QAction("Update automatically", menu, checkable=True)
+        self.auto_update.setChecked(self.settings.value("auto_update", True, type=bool))
+        self.auto_update.toggled.connect(lambda on: self.settings.setValue("auto_update", on))
+        menu.addAction(self.auto_update)
+        menu.addAction("Check for updates now", self.check_updates)
         menu_button.setMenu(menu)
         bar.addWidget(menu_button)
         self.addToolBar(bar)
@@ -312,8 +322,68 @@ class Window(QMainWindow):
         self.statusBar().addPermanentWidget(self.mixxx_label)
         self.mixxx_timer = QTimer(self, interval=MIXXX_SYNC_MS)
         self.mixxx_timer.timeout.connect(self.sync_mixxx)
+        self.restart_button = QPushButton("Updated: restart")
+        self.restart_button.clicked.connect(self.restart_updated)
+        self.restart_button.hide()
+        self.statusBar().addPermanentWidget(self.restart_button)
+        self.update_timer = QTimer(self, interval=UPDATE_MS)
+        self.update_timer.timeout.connect(self.auto_check)
         self.missing.setEnabled(False)
         self.search.setFocus()
+
+    # ---- updates ----------------------------------------------------------
+
+    def start_updates(self):
+        """Called by main() only, so that a window in a test never updates the checkout."""
+        self.update_timer.start()
+        self.auto_check()
+
+    def auto_check(self):
+        if self.auto_update.isChecked():
+            self.check_updates(quiet=True)
+
+    def check_updates(self, quiet=False):
+        """Install what is new on main; it runs after a restart. quiet: only report updates."""
+        if not quiet:
+            self.statusBar().showMessage("Checking for updates …")
+        if self.update_process is not None:
+            if not quiet:  # asked for by hand while a background check runs: show its result
+                self.update_process.setProperty("quiet", False)
+            return
+        process = self.update_process = QProcess(self)
+        process.setProperty("quiet", quiet)
+
+        def finished(*_):
+            if self.update_process is not process:
+                return
+            self.update_process = None
+            status, message = update.parse(
+                bytes(process.readAllStandardOutput()).decode("utf-8", "replace"))
+            if status == update.UPDATED:
+                self.restart_button.setToolTip(f"New after a restart:\n{message}")
+                self.restart_button.show()
+                self.statusBar().showMessage("Update installed, it runs after a restart")
+            elif status == update.HELD or not process.property("quiet"):
+                self.statusBar().showMessage(message)
+            process.deleteLater()
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(
+            lambda e: e == QProcess.ProcessError.FailedToStart and finished()
+        )
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert("TMPDIR", str(self.temp))  # removed on close, even if cut short
+        process.setProcessEnvironment(environment)
+        process.setWorkingDirectory(str(update.ROOT))
+        program, *args = update.command()
+        process.start(program, args)
+
+    def restart_updated(self):
+        if self.running or self.queue:
+            self.statusBar().showMessage("Downloads are still running, restart when they are done")
+            return
+        self.restart = True
+        self.close()
 
     # ---- lists from YouTube ----------------------------------------------
 
@@ -1274,9 +1344,11 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         self.queue.clear()
+        self.update_timer.stop()
         processes = [
             *self.running.values(), self.listing, self.playlists_process,
             self.genre_process, *self.count_processes, *self.radio_processes,
+            self.update_process,  # only the helper ends, a git it has started finishes its work
         ]
         self.running.clear()
         for process in processes:
@@ -1341,4 +1413,10 @@ def main():
     app.setDesktopFileName("ytcrate")
     window = Window(music, QSettings("ytcrate", "ytcrate"))
     window.show()
-    sys.exit(app.exec())
+    window.start_updates()
+    code = app.exec()
+    if window.restart:
+        window.settings.sync()  # exec skips the destructors that would write them
+        launcher = str(update.ROOT / "ytcrate.sh")
+        os.execv(launcher, [launcher, str(music.resolve())])
+    sys.exit(code)
