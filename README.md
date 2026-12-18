@@ -16,6 +16,15 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
   "Type: Playlist" search filter; "Extra words" (e.g. `2026`, `melodic`) are
   added to the search. Their tracks go to `~/Music/Followed/<playlist>/` and
   not into the archive, which stays for your own playlists.
+- **Followed playlists** (sidebar, under "My playlists"): "Follow" on a genre
+  playlist (button above the tracks or right-click in the list) or on a pasted
+  playlist link. They are kept in the app settings and download like genre
+  playlists to `~/Music/Followed/<playlist>/`; "Download missing" fetches what
+  the curator added since. Unfollow only takes it off the list, files stay.
+- **Track index** `~/Music/ytcrate.sqlite`: every download with its title,
+  channel, source playlist or search, genre, file, BPM and key. BPM and key
+  come from Mixxx's library (`~/.mixxx/mixxxdb.sqlite`, opened read-only, safe
+  while Mixxx runs) and show as columns; they are not computed by ytcrate.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
 - "✓ ready" is found through the YouTube link in the FLAC tags (`purl`), so

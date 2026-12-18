@@ -8,6 +8,8 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+from test_index import make_mixxx
+from test_library import flac
 from ytcrate import app as app_module
 from ytcrate import yt
 
@@ -22,12 +24,18 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "RETRY_PAUSE_MS", 10)
     music = tmp_path / "music"
     music.mkdir()
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    window = app_module.Window(music, settings)
-    window.wait = lambda until=None: _wait(qt, window, until)
+    window = make_window(qt, tmp_path)
     yield window
     window.close()
     assert not window.temp.exists()
+
+
+def make_window(qt, tmp_path):
+    """A window on tmp_path/music; settings and the Mixxx database live in tmp_path too."""
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window = app_module.Window(tmp_path / "music", settings, tmp_path / "mixxxdb.sqlite")
+    window.wait = lambda until=None: _wait(qt, window, until)
+    return window
 
 
 def _wait(qt, window, until=None):
@@ -133,3 +141,102 @@ def test_new_genre_replaces_the_running_one(window):
     assert window.heading.text() == "Genre: House (25 playlists)"
     window.open_genre("   ")  # empty custom genre: nothing happens
     assert window.heading.text() == "Genre: House (25 playlists)"
+
+
+def test_follow_survives_restart_and_unfollow_keeps_files(window, tmp_path):
+    window.open_genre("Deep House")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    assert not window.follow_button.isVisibleTo(window)  # only on a playlist's tracks
+    window.follow(window.genre_playlists[1])
+    window.open_genre_playlist(0)
+    window.wait(lambda: window.tracks)
+    assert window.follow_button.isVisibleTo(window) and window.follow_button.text() == "Follow"
+    window.follow_button.click()
+    assert window.follow_button.text() == "✓ Following"
+    assert [window.followed.item(row).text() for row in range(2)] == ["Mix 1", "Mix 0"]
+    window.follow(window.genre_playlists[0])  # twice: still once
+    assert window.followed.count() == 2
+    window.download([window.tracks[0]])
+    window.wait()
+
+    # A track already in the folder (recognised by its purl tag) after a restart
+    folder = window.music / "Followed" / "Mix 0"
+    (folder / "002 - Track 2.flac").write_bytes(
+        flac(["purl=https://www.youtube.com/watch?v=00000000002"]))
+    window.close()
+    qt = QApplication.instance()
+    again = make_window(qt, tmp_path)
+    try:
+        saved = again.followed_playlists()
+        assert [(p.title, p.channel, p.genre, p.followed) for p in saved] == [
+            ("Mix 1", "Curator", "Deep House", True), ("Mix 0", "Curator", "Deep House", True)]
+        again.open_followed(again.followed.item(1))
+        again.wait(lambda: again.tracks)
+        assert again.heading.text() == "Mix 0" and not again.back.isVisibleTo(again)
+        assert again.follow_button.text() == "✓ Following"
+        assert again.table.item(1, 0).text() == "✓ ready"
+        assert again.missing.text() == "Download missing (2)"  # 1 has no purl in the fake
+        again.download_missing()
+        again.wait()
+        assert len(list(folder.glob("*.flac"))) == 3
+        assert again.library.archived == set()
+
+        again.follow_button.click()  # unfollow
+        assert again.followed.count() == 1 and again.follow_button.text() == "Follow"
+        assert len(list(folder.glob("*.flac"))) == 3
+    finally:
+        again.close()
+
+
+def test_pasted_playlist_link_can_be_followed(window):
+    window.search.setText("https://www.youtube.com/watch?v=VXGynIEVjfo&list=PLpasted&index=2")
+    window.run_search()
+    window.wait(lambda: window.tracks)
+    assert window.heading.text() == "List PLpasted (Curator)"
+    assert window.current.url == "https://www.youtube.com/playlist?list=PLpasted"
+    assert window.missing.text() == "Download missing (3)"
+    window.follow_button.click()
+    (saved,) = window.followed_playlists()
+    assert (saved.title, saved.channel, saved.genre) == ("List PLpasted", "Curator", "")
+    window.download_missing()
+    window.wait()
+    assert len(list(window.music.glob("Followed/List PLpasted/*.flac"))) == 3
+
+    window.search.setText("https://www.youtube.com/playlist?list=PLpasted")
+    window.run_search()  # known now: opens under the saved title
+    window.wait(lambda: window.tracks)
+    assert window.heading.text() == "List PLpasted"
+    assert window.follow_button.text() == "✓ Following"
+
+
+def test_own_playlists_cannot_be_followed(window):
+    window.show_tracks(tracks(2))
+    assert not window.follow_button.isVisibleTo(window)
+    window.follow(yt.Playlist("mine", "https://www.youtube.com/playlist?list=PLmine"))
+    assert window.followed_playlists() == []
+
+
+def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
+    window.open_genre("Afro House")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    window.open_genre_playlist(2)
+    window.wait(lambda: window.tracks)
+    window.activate(0)
+    window.wait()
+    row = window.index.get("00000000001")
+    path = str(window.music / "Followed" / "Mix 2" / "00000000001.flac")
+    assert row["path"] == path and row["bpm"] is None
+    assert (row["title"], row["playlist"], row["genre"]) == ("Track 1", "Mix 2", "Afro House")
+    assert row["source"] == "https://www.youtube.com/playlist?list=PL002"
+    assert window.table.item(0, app_module.BPM).text() == ""
+
+    mixxx = tmp_path / "mixxxdb.sqlite"
+    make_mixxx(mixxx, [(path, 123.97, "Am"), ("/elsewhere.flac", 90.0, "C")])
+    window.reload()
+    assert window.table.item(0, app_module.BPM).text() == "124"
+    assert window.table.item(0, app_module.KEY).text() == "Am"
+    assert window.index.get("00000000001")["key"] == "Am"
+    # Mixxx forgot the track: the index still knows
+    mixxx.unlink()
+    window.reload()
+    assert window.table.item(0, app_module.KEY).text() == "Am"
