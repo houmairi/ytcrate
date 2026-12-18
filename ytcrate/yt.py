@@ -6,19 +6,39 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote_plus
 
 CHANNEL = "https://www.youtube.com/@Roktoru/playlists"
 SEARCH_FOLDER = "YouTube"
 SEARCH_RESULTS = 30
+# Playlists of other channels (genre browser): own folder, no archive.txt
+FOLLOWED_FOLDER = "Followed"
+GENRE_RESULTS = 40
+PLAYLIST_FILTER = "EgIQAw%3D%3D"  # YouTube search filter "Type: Playlist"
+GENRES = [
+    "House", "Deep House", "Afro House", "Tech House", "Progressive House",
+    "Melodic Techno", "Techno", "Minimal", "Drum & Bass", "UK Garage",
+    "Amapiano", "Hip-Hop", "R&B", "Soul", "Funk", "Disco", "Nu Disco",
+    "Lo-Fi", "Ambient",
+]
 
 PROGRESS = "ytcrate-progress "
 DONE = "ytcrate-file "
+COUNT = "ytcrate-count "
 
 
 @dataclass
 class Playlist:
     title: str
     url: str
+    channel: str = ""
+    count: int | None = None  # tracks; None = not known (yet)
+    followed: bool = False  # another channel's playlist: goes to Followed/
+
+    @property
+    def id(self) -> str:
+        match = re.search(r"[?&]list=([\w-]+)", self.url)
+        return match[1] if match else self.url
 
 
 @dataclass
@@ -29,6 +49,7 @@ class Track:
     duration: int | None = None
     playlist: str | None = None  # None = found by search
     index: int = 0
+    followed: bool = False  # from another channel's playlist
 
     @property
     def url(self):
@@ -67,7 +88,55 @@ def parse_playlists(output: str) -> list[Playlist]:
     return [Playlist(e.get("title") or e["id"], e["url"]) for e in entries]
 
 
-def parse_tracks(output: str, playlist: str | None = None) -> list[Track]:
+def genre_query(genre: str, extra: str = "") -> str:
+    """The search words: a genre plus optional words like "2026" or "melodic"."""
+    return " ".join(f"{genre} {extra}".split())
+
+
+def genre_url(query: str) -> str:
+    """YouTube search that only returns playlists."""
+    return f"https://www.youtube.com/results?search_query={quote_plus(query)}&sp={PLAYLIST_FILTER}"
+
+
+def genre_args(query: str) -> list[str]:
+    # Without a limit yt-dlp keeps paging through the results
+    return [*_base(), "--flat-playlist", "-J", "-I", f":{GENRE_RESULTS}", "--", genre_url(query)]
+
+
+def parse_genre_playlists(output: str) -> list[Playlist]:
+    playlists, seen = [], set()
+    for e in json.loads(output).get("entries") or []:
+        e = e or {}
+        url = e.get("url") or ""
+        title = e.get("title") or e.get("id") or url
+        channel = e.get("channel") or e.get("uploader") or ""
+        playlist = Playlist(title, url, channel, followed=True)
+        # Mixes (RD…) are endless radio lists, not curated playlists
+        if "list=" not in url or playlist.id.startswith("RD") or playlist.id in seen:
+            continue
+        seen.add(playlist.id)
+        playlists.append(playlist)
+    return playlists
+
+
+def count_args(playlists: list[Playlist]) -> list[str]:
+    """Track counts: the playlist search does not report them, -I 0 loads only the header."""
+    return [
+        *_base(), "--flat-playlist", "-I", "0", "--ignore-errors",
+        *("-O", f"playlist:{COUNT}%(id)s %(playlist_count)s"),
+        "--", *(p.url for p in playlists),
+    ]
+
+
+def parse_count(line: str) -> tuple[str, int] | None:
+    """(playlist id, track count) for our own lines, else None."""
+    parts = line.split()
+    if len(parts) == 3 and parts[0] == COUNT.strip() and parts[2].isdigit():
+        return parts[1], int(parts[2])
+    return None
+
+
+def parse_tracks(output: str, playlist: str | None = None, followed: bool = False) -> list[Track]:
     data = json.loads(output)
     entries = data["entries"] if "entries" in data else [data]
     tracks = []
@@ -77,7 +146,8 @@ def parse_tracks(output: str, playlist: str | None = None) -> list[Track]:
             continue
         channel = re.sub(r" - Topic$", "", e.get("channel") or e.get("uploader") or "")
         duration = int(e["duration"]) if e.get("duration") else None
-        tracks.append(Track(e["id"], e.get("title") or e["id"], channel, duration, playlist, number))
+        title = e.get("title") or e["id"]
+        tracks.append(Track(e["id"], title, channel, duration, playlist, number, followed))
     return tracks
 
 
@@ -96,7 +166,13 @@ def output_template(track: Track) -> str:
         return f"{SEARCH_FOLDER}/%(title).150B [%(id)s].%(ext)s"
     # Same layout as the playlist command in the wiki (musik-fetch)
     folder = folder_name(track.playlist).replace("%", "%%")
+    if track.followed:
+        folder = f"{FOLLOWED_FOLDER}/{folder}"
     return f"{folder}/{track.index:03d} - %(title)s.%(ext)s"
+
+
+def uses_archive(track: Track) -> bool:
+    return track.playlist is not None and not track.followed
 
 
 def download_args(
@@ -113,10 +189,11 @@ def download_args(
         *("--progress-template", f"download:{PROGRESS}%(progress._percent_str)s"),
         *("--print", f"after_move:{DONE}%(filepath)s"),
     ]
-    # Only playlist tracks go into the shared archive. A track found by search
-    # must not be skipped later when its playlist is fetched. If the id is in
-    # the archive but the file is gone, yt-dlp would skip it: leave it out.
-    if track.playlist is not None and not archived:
+    # Only own playlist tracks go into the shared archive. A track found by
+    # search or in another channel's playlist must not be skipped later when
+    # its own playlist is fetched. If the id is in the archive but the file is
+    # gone, yt-dlp would skip it: leave it out.
+    if uses_archive(track) and not archived:
         args += ["--download-archive", str(Path(music) / "archive.txt")]
     if cookies:
         args += ["--cookies-from-browser", "firefox"]
