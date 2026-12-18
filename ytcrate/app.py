@@ -27,6 +27,7 @@ ATTEMPTS = 8
 RETRY_PAUSE_MS = 1000
 BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
+ANALYSE_MAX = 20 * 60  # seconds; longer ones are DJ sets, without one BPM and key
 STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY, GENRE = range(7)
 HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key", "Genre"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
@@ -166,6 +167,8 @@ class Window(QMainWindow):
         self.update_process: QProcess | None = None
         self.restart = False  # main() starts ytcrate again after the window has closed
         self.paused = False  # between two bulk downloads
+        self.to_analyse: deque[yt.Track] = deque()  # BPM and key wanted; the first one is running
+        self.analysis: QProcess | None = None
         self.temp = Path(tempfile.mkdtemp(prefix="ytcrate-"))
         self._build()
         self.setAcceptDrops(True)  # a file from Mixxx or ~/Music: its similar tracks
@@ -196,7 +199,7 @@ class Window(QMainWindow):
         self.cookies.toggled.connect(lambda on: self.settings.setValue("cookies", on))
         menu.addAction(self.cookies)
         menu.addAction("Reload playlists and music folder", self.reload)
-        menu.addAction("Cancel waiting downloads", self.cancel_waiting)
+        menu.addAction("Cancel waiting downloads and analyses", self.cancel_waiting)
         menu.addSeparator()
         self.auto_update = QAction("Update automatically", menu, checkable=True)
         self.auto_update.setChecked(self.settings.value("auto_update", True, type=bool))
@@ -1096,13 +1099,14 @@ class Window(QMainWindow):
         return "", "Double-click to download", None
 
     def refresh(self):
+        analysing = {t.id for t in self.to_analyse}
         for row, track in enumerate(self.tracks):
             text, tip, color = self.status_of(track)
             item = self.table.item(row, STATUS)
             item.setText(text)
             item.setForeground(color or self.palette().text())
             bpm, key = self.bpm_key(track) or (None, "")
-            self.table.item(row, BPM).setText(index.format_bpm(bpm))
+            self.table.item(row, BPM).setText("…" if track.id in analysing else index.format_bpm(bpm))
             self.table.item(row, KEY).setText(key)
             path = self.library.path(track.id)
             self.table.item(row, GENRE).setText(self.library.genre(path) if path else track.genre)
@@ -1143,6 +1147,9 @@ class Window(QMainWindow):
         if on_disk:
             several = f" of {len(on_disk)} files" if len(on_disk) > 1 else ""
             menu.addAction(f"Set genre{several}…", lambda: self.ask_genre(on_disk))
+        if unknown := self.without_bpm(selected):
+            several = f" of {len(unknown)} tracks" if len(unknown) > 1 else ""
+            menu.addAction(f"Find BPM and key{several}", lambda: self.analyse(unknown))
         track, path = self.tracks[rows[0]], self.file_of_row(rows[0])
         menu.addAction("Similar tracks", lambda: self.open_radio(track))
         menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(track.url)))
@@ -1269,6 +1276,8 @@ class Window(QMainWindow):
         for track in self.queue:
             self.state.pop(track.id, None)
         self.queue.clear()
+        while len(self.to_analyse) > 1:  # the first one is running
+            self.to_analyse.pop()
         self.refresh()
 
     def _next(self):
@@ -1342,12 +1351,65 @@ class Window(QMainWindow):
             lambda: self._start(track, attempt) if track.id in self.running else None,
         )
 
+    # ---- BPM and key ---------------------------------------------------------
+
+    def without_bpm(self, tracks) -> list[yt.Track]:
+        waiting = {t.id for t in self.to_analyse}
+        return [
+            t for t in tracks
+            if t.available and (t.duration or 0) <= ANALYSE_MAX
+            and t.id not in waiting and not self.bpm_key(t)
+        ]
+
+    def analyse(self, tracks):
+        """BPM and key without Mixxx: from the file, else from the audio on YouTube, which is
+        not kept. One after the other, for YouTube's sake."""
+        idle = not self.to_analyse
+        self.to_analyse.extend(self.without_bpm(tracks))
+        if idle and self.to_analyse:
+            self._analyse_first()
+        self.refresh()
+
+    def _analyse_first(self, attempt=1):
+        if not self.to_analyse:  # the window was closed during a pause
+            return
+        track = self.to_analyse[0]
+        process = self.analysis = QProcess(self)
+        path = self.library.path(track.id)
+
+        def finished(*_):
+            if self.analysis is not process:
+                return
+            self.analysis = None
+            out = bytes(process.readAllStandardOutput()).decode("utf-8", "replace")
+            error = bytes(process.readAllStandardError()).decode("utf-8", "replace")
+            process.deleteLater()
+            try:
+                found = json.loads(out)
+                self.index.set_analysed(track.id, found["bpm"], found["key"])
+            except ValueError:
+                if attempt < ATTEMPTS and yt.worth_retrying(error):
+                    QTimer.singleShot(RETRY_PAUSE_MS, lambda: self._analyse_first(attempt + 1))
+                    return
+                self.statusBar().showMessage(f"No BPM and key for {track.title}: {yt.error_text(error)}")
+            self.to_analyse.popleft()
+            bulk = not path and len(self.to_analyse) >= BULK
+            QTimer.singleShot(BULK_PAUSE_MS if bulk else 0, self._analyse_first)
+            self.refresh()
+
+        process.finished.connect(finished)
+        process.setWorkingDirectory(str(update.ROOT))
+        source = [path] if path else [yt.ytdlp(), *yt.audio_args(track, self.cookies.isChecked())]
+        process.start(sys.executable, ["-m", "ytcrate.analyse", *source])
+
     def closeEvent(self, event):
         self.queue.clear()
+        self.to_analyse.clear()
         self.update_timer.stop()
         processes = [
             *self.running.values(), self.listing, self.playlists_process,
             self.genre_process, *self.count_processes, *self.radio_processes,
+            self.analysis,
             self.update_process,  # only the helper ends, a git it has started finishes its work
         ]
         self.running.clear()

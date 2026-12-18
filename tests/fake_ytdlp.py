@@ -48,6 +48,14 @@ if "-J" in args:
         sys.exit()
     print(json.dumps({"entries": entries}))
     sys.exit()
+if args[args.index("-o") + 1] == "-":  # the audio itself: $FAKE_AUDIO
+    errors = Path(os.environ["FAKE_AUDIO"] + ".errors")
+    lines = errors.read_text().splitlines() if errors.exists() else []
+    if lines:
+        errors.write_text("\n".join(lines[1:]))
+        sys.exit(lines[0])
+    sys.stdout.buffer.write(Path(os.environ["FAKE_AUDIO"]).read_bytes())
+    sys.exit()
 home = next(a for a in args if a.startswith("home:"))[5:]
 state = Path(home, "errors.txt")
 errors = state.read_text().splitlines() if state.exists() else []

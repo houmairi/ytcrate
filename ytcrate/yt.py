@@ -317,6 +317,14 @@ def download_args(
     return [*args, "--", track.url]
 
 
+def audio_args(track: Track, cookies: bool = False) -> list[str]:
+    """The audio a download would get, as it is, to stdout."""
+    args = [*_base(), "-q", "-f", "ba", "--no-playlist", "-o", "-"]
+    if cookies:
+        args += ["--cookies-from-browser", "firefox"]
+    return [*args, "--", track.url]
+
+
 def parse_line(line: str) -> tuple[str, object] | None:
     """("progress", 0-100) or ("file", path) for our own lines, else None."""
     line = line.strip()
