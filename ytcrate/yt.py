@@ -25,6 +25,7 @@ GENRES = [
 PROGRESS = "ytcrate-progress "
 DONE = "ytcrate-file "
 COUNT = "ytcrate-count "
+LIST_ID = re.compile(r"[?&]list=([\w-]+)")
 
 
 @dataclass
@@ -34,11 +35,22 @@ class Playlist:
     channel: str = ""
     count: int | None = None  # tracks; None = not known (yet)
     followed: bool = False  # another channel's playlist: goes to Followed/
+    genre: str = ""  # the genre it was found under, if any
 
     @property
     def id(self) -> str:
-        match = re.search(r"[?&]list=([\w-]+)", self.url)
+        match = LIST_ID.search(self.url)
         return match[1] if match else self.url
+
+    def to_dict(self) -> dict:
+        return {"url": self.url, "title": self.title, "channel": self.channel, "genre": self.genre}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Playlist":
+        return cls(
+            str(data.get("title") or data["url"]), str(data["url"]),
+            str(data.get("channel") or ""), followed=True, genre=str(data.get("genre") or ""),
+        )
 
 
 @dataclass
@@ -50,6 +62,8 @@ class Track:
     playlist: str | None = None  # None = found by search
     index: int = 0
     followed: bool = False  # from another channel's playlist
+    source: str = ""  # the playlist or search it was listed in
+    genre: str = ""
 
     @property
     def url(self):
@@ -81,6 +95,24 @@ def search_url(text: str) -> str:
     if re.match(r"https?://", text.strip()):
         return text.strip()
     return f"ytsearch{SEARCH_RESULTS}:{text.strip()}"
+
+
+def playlist_link(text: str) -> str | None:
+    """The playlist URL if the text is a YouTube link to a playlist (not a mix), else None."""
+    text = text.strip()
+    match = LIST_ID.search(text)
+    if not re.match(r"https?://([\w-]+\.)?(youtube\.com|youtu\.be)/", text) or not match:
+        return None
+    if match[1].startswith("RD"):  # mixes are endless radio lists
+        return None
+    return f"https://www.youtube.com/playlist?list={match[1]}"
+
+
+def parse_playlist_info(output: str, url: str) -> Playlist:
+    """Title and channel of a listed playlist (list_args output)."""
+    data = json.loads(output)
+    channel = data.get("channel") or data.get("uploader") or ""
+    return Playlist(data.get("title") or data.get("id") or url, url, channel, followed=True)
 
 
 def parse_playlists(output: str) -> list[Playlist]:

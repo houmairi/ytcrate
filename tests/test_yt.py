@@ -103,3 +103,23 @@ def test_followed_playlist_goes_to_followed_folder_without_archive():
     assert "--download-archive" not in args
     (parsed,) = yt.parse_tracks(json.dumps({"entries": [{"id": "VXGynIEVjfo"}]}), "p", followed=True)
     assert parsed.followed and not yt.uses_archive(parsed)
+
+
+def test_playlist_links():
+    url = "https://www.youtube.com/playlist?list=PLSr_oFUba1jvgGaKhqcnEajazLQy-qydV"
+    assert yt.playlist_link(f" {url} ") == url
+    assert yt.playlist_link("https://music.youtube.com/watch?v=VXGynIEVjfo&list=PLx-1&index=3") == (
+        "https://www.youtube.com/playlist?list=PLx-1")
+    assert yt.playlist_link("https://www.youtube.com/watch?v=VXGynIEVjfo&list=RDVXGynIEVjfo") is None
+    assert yt.playlist_link("https://youtu.be/K0HSD_i2DvA") is None
+    assert yt.playlist_link("deep house list=PLx") is None
+    assert yt.playlist_link("https://example.com/?list=PLx") is None
+
+    info = yt.parse_playlist_info(json.dumps({"id": "PLx", "title": "Deep", "uploader": "Sel"}), url)
+    assert (info.title, info.channel, info.url, info.followed) == ("Deep", "Sel", url, True)
+
+
+def test_followed_playlist_round_trip():
+    playlist = yt.Playlist("Deep", "https://www.youtube.com/playlist?list=PLx", "Sel", 12, True, "House")
+    again = yt.Playlist.from_dict(json.loads(json.dumps(playlist.to_dict())))
+    assert again == yt.Playlist("Deep", playlist.url, "Sel", None, True, "House")

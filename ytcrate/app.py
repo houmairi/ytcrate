@@ -1,5 +1,6 @@
 """The window: playlists and genres on the left, tracks on the right, drag tracks to Mixxx."""
 
+import json
 import shutil
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import yt
+from . import index, yt
 from .library import Library
 
 PARALLEL = 2
@@ -22,7 +23,8 @@ ATTEMPTS = 8
 RETRY_PAUSE_MS = 1000
 BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
-STATUS, TITLE, CHANNEL, LENGTH = range(4)
+STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY = range(6)
+HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 
@@ -31,9 +33,9 @@ class TrackTable(QTableWidget):
     """Rows whose file exists can be dragged out as files."""
 
     def __init__(self, file_of):
-        super().__init__(0, 4)
+        super().__init__(0, len(HEADERS))
         self.file_of = file_of  # row -> path or None
-        self.setHorizontalHeaderLabels(["", "Title", "Channel", "Length"])
+        self.setHorizontalHeaderLabels(HEADERS)
         self.verticalHeader().hide()
         self.setShowGrid(False)
         self.setAlternatingRowColors(True)
@@ -44,7 +46,7 @@ class TrackTable(QTableWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header = self.horizontalHeader()
         header.setSectionResizeMode(TITLE, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((STATUS, 110), (CHANNEL, 200), (LENGTH, 70)):
+        for column, width in ((STATUS, 110), (CHANNEL, 200), (LENGTH, 70), (BPM, 60), (KEY, 50)):
             self.setColumnWidth(column, width)
 
     def rows(self) -> list[int]:
@@ -65,13 +67,17 @@ class TrackTable(QTableWidget):
 
 
 class Window(QMainWindow):
-    def __init__(self, music: Path, settings: QSettings):
+    def __init__(self, music: Path, settings: QSettings, mixxx_db: Path | None = None):
         super().__init__()
         self.music = Path(music)
         self.settings = settings
         self.library = Library(self.music)
         self.library.scan()
+        self.index = index.TrackIndex(self.music / index.INDEX_NAME)
+        self.mixxx = index.Mixxx(mixxx_db or index.MIXXX_DB)
+        self.read_mixxx()
         self.tracks: list[yt.Track] = []
+        self.current: yt.Playlist | None = None  # the playlist in the track table
         self.state: dict[str, tuple[str, str]] = {}  # video id -> (status, tooltip)
         self.queue: deque[yt.Track] = deque()
         self.running: dict[str, QProcess] = {}
@@ -118,6 +124,13 @@ class Window(QMainWindow):
         self.sidebar.itemClicked.connect(self.open_playlist)
         self.sidebar.itemActivated.connect(self.open_playlist)
 
+        self.followed = QListWidget()
+        self.followed.itemClicked.connect(self.open_followed)
+        self.followed.itemActivated.connect(self.open_followed)
+        self.followed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.followed.customContextMenuRequested.connect(self.followed_menu)
+        self.show_followed()
+
         self.genres = QListWidget()
         self.genres.addItems(yt.GENRES)
         self.genres.itemClicked.connect(lambda item: self.open_genre(item.text()))
@@ -136,6 +149,8 @@ class Window(QMainWindow):
         side.setContentsMargins(0, 6, 0, 0)
         side.addWidget(QLabel("<b>My playlists</b>"))
         side.addWidget(self.sidebar, 3)
+        side.addWidget(QLabel("<b>Followed</b>"))
+        side.addWidget(self.followed, 2)
         side.addWidget(QLabel("<b>Genres</b>"))
         side.addWidget(self.genres, 2)
         side.addWidget(self.genre_field)
@@ -154,6 +169,8 @@ class Window(QMainWindow):
         self.results.setColumnWidth(2, 70)
         self.results.clicked.connect(lambda index: self.open_genre_playlist(index.row()))
         self.results.activated.connect(lambda index: self.open_genre_playlist(index.row()))
+        self.results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.results.customContextMenuRequested.connect(self.results_menu)
 
         self.table = TrackTable(self.file_of_row)
         self.table.doubleClicked.connect(lambda index: self.activate(index.row()))
@@ -167,9 +184,14 @@ class Window(QMainWindow):
         self.back = QPushButton("← Playlists")
         self.back.clicked.connect(self.back_to_genre)
         self.back.hide()
+        self.follow_button = QPushButton("Follow")
+        self.follow_button.setToolTip("Keep this playlist in the sidebar under Followed")
+        self.follow_button.clicked.connect(lambda: self.toggle_follow(self.current))
+        self.follow_button.hide()
         head = QHBoxLayout()
         head.addWidget(self.back)
         head.addWidget(self.heading, 1)
+        head.addWidget(self.follow_button)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.results)
@@ -212,7 +234,10 @@ class Window(QMainWindow):
         return process
 
     def load_playlists(self):
+        _kill(self.playlists_process)  # a reload while the last list is still coming
+
         def done(out):
+            self.playlists_process = None
             self.sidebar.clear()
             for playlist in yt.parse_playlists(out):
                 item = QListWidgetItem(playlist.title)
@@ -226,29 +251,149 @@ class Window(QMainWindow):
 
     def reload(self):
         self.library.scan()
+        self.read_mixxx()
         self.load_playlists()
-        self.refresh()
+        self.show_tracks(self.tracks)
+
+    def read_mixxx(self):
+        """BPM and key from Mixxx, if its database changed; copied into the track index."""
+        if self.mixxx.load():
+            self.index.sync(self.mixxx)
+
+    def _select_only(self, keep=None):
+        for side in (self.sidebar, self.followed, self.genres):
+            if side is not keep:
+                side.clearSelection()
+                side.setCurrentItem(None)
 
     def open_playlist(self, item):
         playlist = item.data(Qt.ItemDataRole.UserRole)
-        self.genres.clearSelection()
-        self._load_tracks(playlist.url, playlist.title, playlist.title)
+        self._select_only(self.sidebar)
+        self._load_tracks(playlist.url, playlist.title, playlist)
 
     def run_search(self):
         text = self.search.text().strip()
-        if text:
-            for side in (self.sidebar, self.genres):
-                side.clearSelection()
-                side.setCurrentItem(None)
+        if not text:
+            return
+        self._select_only()
+        url = yt.playlist_link(text)
+        if url is None:
             self._load_tracks(yt.search_url(text), f"Search: {text}", None)
+            return
+        # A pasted playlist link: one of ours, a followed one, or a new one to follow
+        own = self._own_playlist(url)
+        known = own or self.followed_playlist(url)
+        if known is not None:
+            self._load_tracks(known.url, known.title, known)
+        else:
+            self._load_tracks(url, "Playlist", yt.Playlist("", url, followed=True))
+
+    def _own_playlist(self, url) -> yt.Playlist | None:
+        wanted = yt.Playlist("", url).id
+        for row in range(self.sidebar.count()):
+            playlist = self.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
+            if playlist.id == wanted:
+                return playlist
+        return None
+
+    # ---- followed playlists -------------------------------------------------
+
+    def followed_playlists(self) -> list[yt.Playlist]:
+        try:
+            data = json.loads(self.settings.value("followed", "[]", type=str) or "[]")
+            return [yt.Playlist.from_dict(d) for d in data if isinstance(d, dict) and d.get("url")]
+        except (ValueError, TypeError):
+            return []
+
+    def _save_followed(self, playlists):
+        self.settings.setValue("followed", json.dumps([p.to_dict() for p in playlists]))
+        self.settings.sync()
+        self.show_followed()
+        self._show_follow_button()
+
+    def followed_playlist(self, url) -> yt.Playlist | None:
+        wanted = yt.Playlist("", url).id
+        return next((p for p in self.followed_playlists() if p.id == wanted), None)
+
+    def follow(self, playlist: yt.Playlist):
+        if playlist is None or not playlist.followed or self.followed_playlist(playlist.url):
+            return
+        self._save_followed([*self.followed_playlists(), playlist])
+        self.statusBar().showMessage(f"Following {playlist.title}")
+
+    def unfollow(self, playlist: yt.Playlist):
+        """Only takes it off the list: its files stay where they are."""
+        if playlist is None:
+            return
+        self._save_followed([p for p in self.followed_playlists() if p.id != playlist.id])
+        self.statusBar().showMessage(f"Unfollowed {playlist.title} (its files stay)")
+
+    def toggle_follow(self, playlist):
+        if playlist is not None and self.followed_playlist(playlist.url):
+            self.unfollow(playlist)
+        else:
+            self.follow(playlist)
+
+    def show_followed(self):
+        selected = self.followed.currentItem()
+        selected = selected.data(Qt.ItemDataRole.UserRole).id if selected else None
+        self.followed.clear()
+        for playlist in self.followed_playlists():
+            item = QListWidgetItem(playlist.title)
+            tip = " · ".join(filter(None, [playlist.channel, playlist.genre]))
+            item.setToolTip(tip or playlist.url)
+            item.setData(Qt.ItemDataRole.UserRole, playlist)
+            self.followed.addItem(item)
+            if playlist.id == selected:
+                self.followed.setCurrentItem(item)
+
+    def open_followed(self, item):
+        playlist = item.data(Qt.ItemDataRole.UserRole)
+        self._select_only(self.followed)
+        self._load_tracks(playlist.url, playlist.title, playlist)
+
+    def _show_follow_button(self):
+        playlist = self.current
+        on_table = self.stack.currentWidget() is self.table
+        self.follow_button.setVisible(bool(on_table and playlist and playlist.followed and playlist.title))
+        if playlist is not None:
+            followed = self.followed_playlist(playlist.url) is not None
+            self.follow_button.setText("✓ Following" if followed else "Follow")
+            self.follow_button.setToolTip(
+                "Click to unfollow (files stay)" if followed
+                else "Keep this playlist in the sidebar under Followed"
+            )
+
+    def _playlist_menu(self, playlist, widget, position):
+        menu = QMenu(self)
+        if self.followed_playlist(playlist.url):
+            menu.addAction("Unfollow", lambda: self.unfollow(playlist))
+        else:
+            menu.addAction("Follow", lambda: self.follow(playlist))
+        menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(playlist.url)))
+        folder = self.music / yt.FOLLOWED_FOLDER / yt.folder_name(playlist.title)
+        if folder.is_dir():
+            menu.addAction("Open folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        menu.exec(widget.viewport().mapToGlobal(position))
+
+    def followed_menu(self, position):
+        item = self.followed.itemAt(position)
+        if item is not None:
+            self._playlist_menu(item.data(Qt.ItemDataRole.UserRole), self.followed, position)
+
+    def results_menu(self, position):
+        row = self.results.rowAt(position.y())
+        if 0 <= row < len(self.genre_playlists):
+            self._playlist_menu(self.genre_playlists[row], self.results, position)
 
     # ---- genre browser ------------------------------------------------------
 
     def open_genre(self, genre):
         if not genre.strip():
             return
+        genre = genre.strip()
         query = yt.genre_query(genre, self.extra_field.text())
-        self.sidebar.clearSelection()
+        self._select_only(self.genres)
         self._stop_genre()
         self.genre_heading = f"Genre: {query}"
         self.genre_playlists = []
@@ -257,7 +402,10 @@ class Window(QMainWindow):
 
         def done(out):
             self.genre_process = None
-            self.show_playlists(yt.parse_genre_playlists(out))
+            playlists = yt.parse_genre_playlists(out)
+            for playlist in playlists:
+                playlist.genre = genre
+            self.show_playlists(playlists)
             self.heading.setText(f"{self.genre_heading} ({len(self.genre_playlists)} playlists)")
             self.load_counts()
 
@@ -285,6 +433,7 @@ class Window(QMainWindow):
         self.genre_playlists = playlists
         self.back.hide()
         self.stack.setCurrentWidget(self.results)
+        self._show_follow_button()
         self.results.setRowCount(len(playlists))
         for row, playlist in enumerate(playlists):
             for column, text in enumerate((playlist.title, playlist.channel, "…")):
@@ -337,7 +486,9 @@ class Window(QMainWindow):
         if row >= len(self.genre_playlists):
             return
         playlist = self.genre_playlists[row]
-        self._load_tracks(playlist.url, playlist.title, playlist.title, followed=True)
+        # Followed already: keep the saved title, it names the folder
+        playlist = self.followed_playlist(playlist.url) or playlist
+        self._load_tracks(playlist.url, playlist.title, playlist, from_genre=True)
 
     def back_to_genre(self):
         if self.listing is not None:
@@ -345,23 +496,36 @@ class Window(QMainWindow):
             self.listing = None
         self.back.hide()
         self.stack.setCurrentWidget(self.results)
+        self._show_follow_button()
         self.heading.setText(f"{self.genre_heading} ({len(self.genre_playlists)} playlists)")
 
     # ---- tracks -----------------------------------------------------------
 
-    def _load_tracks(self, url, heading, playlist, followed=False):
+    def _load_tracks(self, url, heading, playlist: yt.Playlist | None, from_genre=False):
+        """List a playlist (or a search if playlist is None) into the track table."""
         # Only the newest request may fill the table
         if self.listing is not None:
             _kill(self.listing)
             self.listing = None
+        self.current = playlist
         self.heading.setText(f"{heading} …")
-        self.back.setVisible(followed and bool(self.genre_playlists))
+        self.back.setVisible(from_genre and bool(self.genre_playlists))
         self.show_tracks([])
 
         def done(out):
+            nonlocal heading
             self.listing = None
+            if playlist is not None and not playlist.title:  # a pasted link
+                info = yt.parse_playlist_info(out, url)
+                playlist.title, playlist.channel = info.title, info.channel
+                heading = f"{info.title} ({info.channel})" if info.channel else info.title
             self.heading.setText(heading)
-            self.show_tracks(yt.parse_tracks(out, playlist, followed))
+            title, followed = (playlist.title, playlist.followed) if playlist else (None, False)
+            tracks = yt.parse_tracks(out, title, followed)
+            for track in tracks:
+                track.source = playlist.url if playlist else url
+                track.genre = playlist.genre if playlist else ""
+            self.show_tracks(tracks)
 
         def failed(message):
             self.listing = None
@@ -373,13 +537,21 @@ class Window(QMainWindow):
 
     def show_tracks(self, tracks):
         self.stack.setCurrentWidget(self.table)
+        self._show_follow_button()
+        if tracks:
+            self.read_mixxx()
         self.tracks = tracks
         self.table.setRowCount(len(tracks))
         for row, track in enumerate(tracks):
             length = f"{track.duration // 60}:{track.duration % 60:02d}" if track.duration else ""
-            for column, text in enumerate(("", track.title, track.channel, length)):
+            for column, text in enumerate(("", track.title, track.channel, length, "", "")):
                 self.table.setItem(row, column, QTableWidgetItem(text))
+            self.table.item(row, BPM).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.refresh()
+
+    def bpm_key(self, track) -> tuple[float | None, str] | None:
+        """From Mixxx for the file on disk, else what the track index last saw."""
+        return self.mixxx.get(self.library.path(track.id)) or self.index.bpm_key(track.id)
 
     def status_of(self, track) -> tuple[str, str, QColor | None]:
         status, tip = self.state.get(track.id, ("", ""))
@@ -399,7 +571,10 @@ class Window(QMainWindow):
             item = self.table.item(row, STATUS)
             item.setText(text)
             item.setForeground(color or self.palette().text())
-            for column in range(4):
+            bpm, key = self.bpm_key(track) or (None, "")
+            self.table.item(row, BPM).setText(index.format_bpm(bpm))
+            self.table.item(row, KEY).setText(key)
+            for column in range(len(HEADERS)):
                 self.table.item(row, column).setToolTip(tip)
         missing = len(self.missing_tracks())
         from_playlist = bool(self.tracks) and self.tracks[0].playlist is not None
@@ -498,6 +673,7 @@ class Window(QMainWindow):
             if path and Path(path).exists():
                 self.state.pop(track.id, None)
                 self.library.files[track.id] = path
+                self.index.add(track, path, self.mixxx.get(path))
                 if yt.uses_archive(track):
                     self.library.archived.add(track.id)
                 self.statusBar().showMessage(f"Ready: {Path(path).name}")
@@ -541,6 +717,7 @@ class Window(QMainWindow):
             except RuntimeError:  # already deleted by Qt
                 pass
         shutil.rmtree(self.temp, ignore_errors=True)
+        self.index.close()
         super().closeEvent(event)
 
 
@@ -551,6 +728,7 @@ def _kill(process):
     try:
         process.finished.disconnect()
         process.kill()
+        process.waitForFinished(1000)  # SIGKILL: gone at once, no "destroyed while running"
         process.deleteLater()
     except RuntimeError:  # already deleted by Qt
         pass

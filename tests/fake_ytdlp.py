@@ -25,6 +25,9 @@ if "-J" in args:
         ]
     elif "list=" in urls[0]:
         entries = [{"id": f"{n:011d}", "title": f"Track {n}"} for n in range(1, 4)]
+        pid = urls[0].split("list=")[1]
+        print(json.dumps({"id": pid, "title": f"List {pid}", "channel": "Curator", "entries": entries}))
+        sys.exit()
     print(json.dumps({"entries": entries}))
     sys.exit()
 home = next(a for a in args if a.startswith("home:"))[5:]
