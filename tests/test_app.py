@@ -240,3 +240,74 @@ def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
     mixxx.unlink()
     window.reload()
     assert window.table.item(0, app_module.KEY).text() == "Am"
+
+
+def radio_ids(window):
+    return [t.id for t in window.tracks]
+
+
+def test_similar_tracks_from_a_track(window):
+    seed = yt.Track("VXGynIEVjfo", "Love", "Laurent", playlist="p", index=1)
+    window.show_tracks([seed])
+    window.open_radio(seed)
+    assert window.heading.text() == "Similar to: Love …"
+    window.wait(lambda: window.tracks)
+    ids = radio_ids(window)
+    assert len(ids) == 25 and len(set(ids)) == 25 and seed.id not in ids
+    assert window.heading.text() == "Similar to: Love (25 tracks)"
+    assert not window.radio_processes and window.listing is None
+    channels = [t.channel for t in window.tracks]
+    assert channels.count("Artist VXGynIEVjfo") <= yt.RADIO_PER_CHANNEL
+    # merged from the seed's mix and two more
+    assert len({t.title.split()[1] for t in window.tracks}) == 3
+
+    # download and drag as for a search: YouTube/ folder, not in the archive
+    window.activate(0)
+    window.wait()
+    path = window.music / "YouTube" / f"{ids[0]}.flac"
+    assert window.table.item(0, 0).text() == "✓ ready"
+    assert window.table.mimeData([window.table.item(0, 1)]).urls()[0].toLocalFile() == str(path)
+    assert window.library.archived == set()
+    assert window.index.get(ids[0])["source"] == yt.radio_url(seed.id)
+
+
+def test_similar_tracks_from_a_file_in_the_music_folder(window):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+
+    file = window.music / "Mixxx set" / "Love.flac"
+    file.parent.mkdir()
+    file.write_bytes(flac(["TITLE=Love in the Sky", "purl=https://www.youtube.com/watch?v=VXGynIEVjfo"]))
+    window.search.setText(f" {file} ")
+    window.run_search()
+    assert window.heading.text() == "Similar to: Love in the Sky …"
+    window.wait(lambda: window.tracks)
+    assert len(window.tracks) == 25 and "VXGynIEVjfo" not in radio_ids(window)
+
+    # dropped from Mixxx or a file manager
+    window.show_tracks([])
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(file))])
+    drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, data,
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.dropEvent(drop)
+    window.wait(lambda: window.tracks)
+    assert len(window.tracks) == 25
+
+    # no YouTube link in it: an ordinary search
+    (window.music / "own.flac").write_bytes(flac(["TITLE=own"]))
+    assert window.file_seed(str(window.music / "own.flac")) is None
+    assert window.file_seed("daft punk") is None
+
+
+def test_similar_tracks_failure_and_replacement(window):
+    window.open_radio(yt.Track("brokenRadio", "Gone"))
+    window.wait(lambda: "unviewable" in window.heading.text())
+    assert window.tracks == []
+    # a new list while the radio is still loading: only the new one fills the table
+    window.open_radio(yt.Track("VXGynIEVjfo", "Love"))
+    window.show_tracks(tracks(2))
+    window._load_tracks("https://www.youtube.com/playlist?list=PLx", "List", None)
+    assert not window.radio_processes
+    window.wait(lambda: window.tracks)
+    assert radio_ids(window) == ["00000000001", "00000000002", "00000000003"]

@@ -22,6 +22,13 @@ GENRES = [
     "Lo-Fi", "Ambient",
 ]
 
+# Track radio ("Similar tracks"): YouTube's mix of the seed plus the mixes of a
+# few tracks by other artists from it, merged
+RADIO_SIZE = 25
+RADIO_FETCH = 40  # entries read per mix
+RADIO_EXTRA_SEEDS = 2
+RADIO_PER_CHANNEL = 4
+
 PROGRESS = "ytcrate-progress "
 DONE = "ytcrate-file "
 COUNT = "ytcrate-count "
@@ -149,6 +156,61 @@ def parse_genre_playlists(output: str) -> list[Playlist]:
         seen.add(playlist.id)
         playlists.append(playlist)
     return playlists
+
+
+def radio_url(vid: str) -> str:
+    """YouTube's automatic "Mix" for a video: list id RD<video id>."""
+    return f"https://www.youtube.com/watch?v={vid}&list=RD{vid}"
+
+
+def radio_args(vid: str) -> list[str]:
+    # A mix is endless: unlimited, yt-dlp pages through ~600 entries (22 s); 40 take 2 s
+    return [*_base(), "--flat-playlist", "-J", "-I", f":{RADIO_FETCH}", "--", radio_url(vid)]
+
+
+def _same_title(a: str, b: str) -> bool:
+    return " ".join(a.lower().split()) == " ".join(b.lower().split())
+
+
+def radio_seeds(seed: Track, mix: list[Track], count: int = RADIO_EXTRA_SEEDS) -> list[Track]:
+    """More seeds from the seed's mix, each by another artist: mixes lean to the seed's artist."""
+    channels = {seed.channel.lower()} | {t.channel.lower() for t in mix if t.id == seed.id}
+    seeds = []
+    for track in mix:
+        if len(seeds) == count:
+            break
+        if track.id != seed.id and track.available and track.channel.lower() not in channels:
+            channels.add(track.channel.lower())
+            seeds.append(track)
+    return seeds
+
+
+def mix_radio(seed: Track, mixes: list[list[Track]], size: int = RADIO_SIZE) -> list[Track]:
+    """Merge mixes turn by turn into one list: no seed, no repeats, few tracks per channel."""
+    candidates, seen = [], {seed.id}
+    for row in range(max(map(len, mixes), default=0)):
+        for mix in mixes:
+            if row < len(mix):
+                track = mix[row]
+                if track.id in seen or not track.available or _same_title(track.title, seed.title):
+                    continue
+                seen.add(track.id)
+                candidates.append(track)
+    picked, per_channel = [], {}
+    for track in candidates:
+        key = track.channel.lower()
+        if per_channel.get(key, 0) < RADIO_PER_CHANNEL:
+            per_channel[key] = per_channel.get(key, 0) + 1
+            picked.append(track)
+    picked = picked[:size]
+    if len(picked) < size:  # not enough variety: fill up, keeping the mix order
+        chosen = {t.id for t in picked}
+        picked += [t for t in candidates if t.id not in chosen][: size - len(picked)]
+        order = {t.id: n for n, t in enumerate(candidates)}
+        picked.sort(key=lambda t: order[t.id])
+    for number, track in enumerate(picked, 1):
+        track.index = number
+    return picked
 
 
 def count_args(playlists: list[Playlist]) -> list[str]:

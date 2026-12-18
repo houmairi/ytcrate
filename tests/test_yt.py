@@ -123,3 +123,59 @@ def test_followed_playlist_round_trip():
     playlist = yt.Playlist("Deep", "https://www.youtube.com/playlist?list=PLx", "Sel", 12, True, "House")
     again = yt.Playlist.from_dict(json.loads(json.dumps(playlist.to_dict())))
     assert again == yt.Playlist("Deep", playlist.url, "Sel", None, True, "House")
+
+
+def _mix(prefix, channel_of, n, seed=None):
+    tracks = [yt.Track(f"{prefix}{i:06d}", f"{prefix} {i}", channel_of(i)) for i in range(n)]
+    return ([seed] if seed else []) + tracks
+
+
+def test_radio_command_is_the_limited_mix():
+    assert yt.radio_url("VXGynIEVjfo") == "https://www.youtube.com/watch?v=VXGynIEVjfo&list=RDVXGynIEVjfo"
+    args = yt.radio_args("VXGynIEVjfo")
+    assert "--flat-playlist" in args and "-J" in args
+    # without a limit yt-dlp pages through about 600 entries
+    assert args[args.index("-I") + 1] == f":{yt.RADIO_FETCH}" and yt.RADIO_FETCH > yt.RADIO_SIZE
+    assert args[-2:] == ["--", yt.radio_url("VXGynIEVjfo")]
+    assert yt.playlist_link(yt.radio_url("VXGynIEVjfo")) is None  # not something to follow
+
+
+def test_radio_seeds_are_other_artists():
+    seed = yt.Track("VXGynIEVjfo", "Love", "")  # from a file: channel unknown
+    mix = [
+        yt.Track("VXGynIEVjfo", "Love", "Laurent"),
+        yt.Track("aaaaaaaaaaa", "L'au revoir", "Laurent"),
+        yt.Track("bbbbbbbbbbb", "[Private video]", "Gone"),
+        yt.Track("ccccccccccc", "The Sky", "Sid"),
+        yt.Track("ddddddddddd", "The Rain", "sid"),
+        yt.Track("eeeeeeeeeee", "Arc", "Jakob"),
+        yt.Track("fffffffffff", "More", "Max"),
+    ]
+    assert [t.id for t in yt.radio_seeds(seed, mix)] == ["ccccccccccc", "eeeeeeeeeee"]
+    assert yt.radio_seeds(seed, mix[:2]) == []
+
+
+def test_mix_radio_merges_without_seed_or_repeats():
+    seed = yt.Track("seed0000000", "Delilah", "Fred")
+    copy = yt.Track("copy0000000", "delilah ", "Fred - Topic")  # another upload of the seed
+    first = _mix("aaaaa", lambda i: "Fred" if i < 10 else f"A{i}", 30, seed) + [copy]
+    second = _mix("bbbbb", lambda i: f"B{i}", 30) + first[5:8]
+    third = _mix("ccccc", lambda i: "Fred", 30)
+    radio = yt.mix_radio(seed, [first, second, third])
+    ids = [t.id for t in radio]
+    assert len(radio) == yt.RADIO_SIZE and len(set(ids)) == len(ids)
+    assert seed.id not in ids and copy.id not in ids
+    # turn by turn (the seed fills the first mix's first place)
+    assert ids[:4] == ["bbbbb000000", "ccccc000000", "aaaaa000000", "bbbbb000001"]
+    assert sum(t.channel == "Fred" for t in radio) == yt.RADIO_PER_CHANNEL
+    assert [t.index for t in radio] == list(range(1, yt.RADIO_SIZE + 1))
+
+
+def test_mix_radio_fills_up_when_one_artist_is_all_there_is():
+    seed = yt.Track("seed0000000", "Delilah", "Fred")
+    radio = yt.mix_radio(seed, [_mix("aaaaa", lambda i: "Fred" if i % 10 else "Other", 40, seed)])
+    ids = [t.id for t in radio]
+    assert len(ids) == 25 and ids == sorted(ids)  # mix order kept
+    assert "aaaaa000030" in ids  # the other artist is not pushed out by the filling
+    assert yt.mix_radio(seed, [_mix("aaaaa", lambda i: "Fred", 3)]) != []
+    assert yt.mix_radio(seed, []) == []
