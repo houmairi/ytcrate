@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, yt
+from . import crates, index, mixxx_sync, yt
 from .library import Library, flac_tags, video_id
 
 PARALLEL = 2
@@ -31,6 +31,7 @@ HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
+MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 
 
 def dragged_tracks(data: QMimeData) -> list[yt.Track]:
@@ -141,6 +142,8 @@ class Window(QMainWindow):
         self.library.scan()
         self.index = index.TrackIndex(self.music / index.INDEX_NAME)
         self.mixxx = index.Mixxx(mixxx_db or index.MIXXX_DB)
+        self.mixxx_running = mixxx_sync.running
+        self.mixxx_pending = True  # crates not written into Mixxx's library yet
         self.read_mixxx()
         self.tracks: list[yt.Track] = []
         self.current: yt.Playlist | None = None  # the playlist in the track table
@@ -161,6 +164,7 @@ class Window(QMainWindow):
         self._build()
         self.setAcceptDrops(True)  # a file from Mixxx or ~/Music: its similar tracks
         self.load_crates()
+        self.sync_mixxx()
         self.load_playlists()
 
     # ---- window ---------------------------------------------------------
@@ -302,6 +306,10 @@ class Window(QMainWindow):
         splitter.setSizes([220, 780])
         self.setCentralWidget(splitter)
         self.statusBar().showMessage(f"{len(self.library.files)} tracks from YouTube in {self.music}")
+        self.mixxx_label = QLabel()
+        self.statusBar().addPermanentWidget(self.mixxx_label)
+        self.mixxx_timer = QTimer(self, interval=MIXXX_SYNC_MS)
+        self.mixxx_timer.timeout.connect(self.sync_mixxx)
         self.missing.setEnabled(False)
         self.search.setFocus()
 
@@ -347,6 +355,7 @@ class Window(QMainWindow):
         self.library.scan()
         self.read_mixxx()
         self.load_crates()
+        self.crates_changed()
         self.load_playlists()
         self.show_tracks(self.crate.tracks if self.crate else self.tracks)
 
@@ -590,6 +599,7 @@ class Window(QMainWindow):
         self._mark_crate()
         if show and crate is self.crate:
             self._show_crate(select)
+        self.crates_changed()
         return True
 
     def remove_from_crate(self):
@@ -630,6 +640,7 @@ class Window(QMainWindow):
         crate.file = file
         self.crates[crate.name] = crate
         self.show_crates()
+        self.crates_changed()
         if crate is self.crate:
             self._show_crate()
 
@@ -653,6 +664,55 @@ class Window(QMainWindow):
             self.heading.setText(f"Deleted crate {name} (files stay)")
             self.show_tracks([])
         self.show_crates()
+        self.crates_changed()
+
+    # ---- crates in Mixxx -------------------------------------------------------
+
+    def crates_changed(self):
+        """Write the crates into Mixxx soon: changes in a row (downloads) go in together."""
+        self.mixxx_pending = True
+        if not self.mixxx_timer.isActive():
+            self.mixxx_timer.start()
+
+    def sync_mixxx(self) -> bool:
+        """Crates into Mixxx as "ytcrate: …" crates and playlists, only while Mixxx is closed.
+
+        While Mixxx runs the timer keeps trying, so they go in as soon as it is closed."""
+        if not self.mixxx_pending:
+            self.mixxx_timer.stop()
+            return True
+        db = self.mixxx.db
+        try:
+            result = mixxx_sync.sync_crates(db, self.crates.values(), self.library.path, self.mixxx_running)
+        except mixxx_sync.Running:
+            self.mixxx_label.setText("Mixxx: crates go in once it is closed")
+            self.mixxx_label.setToolTip(
+                "Mixxx keeps its library in memory, so ytcrate writes its crates into "
+                f"{db} only while Mixxx is closed."
+            )
+            self.mixxx_timer.start()
+            return False
+        except mixxx_sync.Error as e:
+            self.mixxx_label.setText("Mixxx: crates not written")
+            self.mixxx_label.setToolTip(f"{db}: {e}")
+            self.mixxx_timer.start()
+            return False
+        self.mixxx_pending = False
+        self.mixxx_timer.stop()
+        if not db.is_file():
+            self.mixxx_label.setText("")
+            self.mixxx_label.setToolTip("")
+            return True
+        self.mixxx_label.setText(f"Mixxx: {result.crates} crates")
+        tip = f'In Mixxx as crates and playlists "{mixxx_sync.PREFIX}…"'
+        if result.backup:
+            tip += f"\nBackup before the last change: {result.backup}"
+        self.mixxx_label.setToolTip(tip)
+        if result.changed:
+            added = f", {result.added} new tracks in its library" if result.added else ""
+            self.statusBar().showMessage(f"Crates written into Mixxx{added}")
+        self.read_mixxx()
+        return True
 
     def crate_menu(self, position):
         item = self.crate_list.itemAt(position)
@@ -1115,6 +1175,8 @@ class Window(QMainWindow):
             except RuntimeError:  # already deleted by Qt
                 pass
         shutil.rmtree(self.temp, ignore_errors=True)
+        self.sync_mixxx()  # Mixxx closed: the last changes go in now
+        self.mixxx_timer.stop()
         self.index.close()
         super().closeEvent(event)
 
@@ -1132,13 +1194,37 @@ def _kill(process):
         pass
 
 
+def sync_mixxx(music: Path, db: Path = index.MIXXX_DB) -> int:
+    """`--sync-mixxx`: write the crates into Mixxx without a window, e.g. before starting it."""
+    library = Library(music)
+    library.scan()
+    try:
+        result = mixxx_sync.sync_crates(db, crates.load_all(music), library.path)
+    except mixxx_sync.Error as e:
+        print(f"Crates not written into Mixxx: {e}", file=sys.stderr)
+        return 1
+    if not Path(db).is_file():
+        print(f"No Mixxx library at {db} yet: start Mixxx once first", file=sys.stderr)
+        return 1
+    print(f"{result.crates} crates in Mixxx" + (
+        f", {result.added} new tracks, {result.removed} removed, backup {result.backup}"
+        if result.changed else ", nothing changed"
+    ))
+    return 0
+
+
 def main():
-    app = QApplication(sys.argv)
-    app.setApplicationName("ytcrate")
-    app.setDesktopFileName("ytcrate")
-    music = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.home() / "Music"
+    args = sys.argv[1:]
+    only_sync = "--sync-mixxx" in args
+    args = [a for a in args if a != "--sync-mixxx"]
+    music = Path(args[0]).expanduser() if args else Path.home() / "Music"
     if not music.is_dir():
         sys.exit(f"Not a folder: {music}")
+    if only_sync:
+        sys.exit(sync_mixxx(music))
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("ytcrate")
+    app.setDesktopFileName("ytcrate")
     window = Window(music, QSettings("ytcrate", "ytcrate"))
     window.show()
     sys.exit(app.exec())

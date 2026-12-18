@@ -6,6 +6,7 @@ a Mixxx deck.
 
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
+    ./ytcrate.sh --sync-mixxx   # only write the crates into Mixxx (while it is closed)
     python3 -m pytest       # tests
 
 Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
@@ -43,6 +44,19 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
   read them too; each track has a `#YTCRATE:{…}` comment with its video id and
   source, which is all a track not downloaded yet has (players skip it).
   Entries other tools put in the file are kept at the end.
+- **Crates in Mixxx**: every crate shows up in Mixxx as a crate *and* a playlist
+  named `ytcrate: <crate>` (Mixxx crates have no order, the playlist keeps it),
+  with its downloaded tracks. ytcrate writes them into `~/.mixxx/mixxxdb.sqlite`
+  only while Mixxx is closed (Mixxx keeps its library in memory): at start, a
+  few seconds after a change and on quit; while Mixxx runs, the status bar says
+  so and the crates go in as soon as Mixxx is closed. Before each change the
+  database is backed up to `~/.mixxx/ytcrate-backups/` (the last 5, plus
+  `mixxxdb-before-ytcrate.sqlite` from the first time, kept for good). Only
+  crates and playlists named `ytcrate: …` are created, changed or deleted, never
+  Mixxx's own; edit them in ytcrate (edits made in Mixxx are overwritten). Files
+  Mixxx has not scanned yet are added to its library right away; Mixxx reads their
+  tags when it loads them and adds BPM and key when it analyses them. Without
+  the window: `./ytcrate.sh --sync-mixxx` (e.g. before starting Mixxx).
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
 - "✓ ready" is found through the YouTube link in the FLAC tags (`purl`), so
