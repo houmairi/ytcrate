@@ -1,21 +1,24 @@
 """The window: playlists and genres on the left, tracks on the right, drag tracks to Mixxx."""
 
 import json
+import os
 import shutil
 import sys
 import tempfile
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QProcess, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QByteArray, QItemSelectionModel, QMimeData, QProcess, QSettings, QSize, Qt, QTimer, QUrl,
+)
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QPushButton, QSplitter,
+    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import index, yt
+from . import crates, index, yt
 from .library import Library, flac_tags, video_id
 
 PARALLEL = 2
@@ -27,14 +30,27 @@ STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY = range(6)
 HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
+MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
+
+
+def dragged_tracks(data: QMimeData) -> list[yt.Track]:
+    if not data.hasFormat(MIME_TRACKS):
+        return []
+    try:
+        return [yt.Track.from_dict(d) for d in json.loads(bytes(data.data(MIME_TRACKS)).decode())]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 class TrackTable(QTableWidget):
-    """Rows whose file exists can be dragged out as files."""
+    """Rows whose file exists can be dragged out as files, any row onto a crate.
+    In a crate, rows are dragged to another place to reorder them."""
 
-    def __init__(self, file_of):
+    def __init__(self, file_of, track_of):
         super().__init__(0, len(HEADERS))
         self.file_of = file_of  # row -> path or None
+        self.track_of = track_of  # row -> yt.Track
+        self.reorder = None  # set while a crate is shown: reorder(rows, before_row)
         self.setHorizontalHeaderLabels(HEADERS)
         self.verticalHeader().hide()
         self.setShowGrid(False)
@@ -42,7 +58,7 @@ class TrackTable(QTableWidget):
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setDragEnabled(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header = self.horizontalHeader()
         header.setSectionResizeMode(TITLE, QHeaderView.ResizeMode.Stretch)
@@ -56,14 +72,64 @@ class TrackTable(QTableWidget):
         return Qt.DropAction.CopyAction
 
     def mimeData(self, items):
-        paths = [self.file_of(row) for row in sorted({i.row() for i in items})]
+        rows = sorted({i.row() for i in items})
+        paths = [self.file_of(row) for row in rows]
         data = QMimeData()
         data.setUrls([QUrl.fromLocalFile(p) for p in paths if p])
+        tracks = [self.track_of(row).to_dict() for row in rows]
+        data.setData(MIME_TRACKS, QByteArray(json.dumps(tracks).encode()))
         return data
 
     def startDrag(self, actions):
-        if any(self.file_of(row) for row in self.rows()):
+        if self.rows():  # copy only: a move would make Qt delete the dragged rows
             super().startDrag(Qt.DropAction.CopyAction)
+
+    def _own_drag(self, event) -> bool:
+        return self.reorder is not None and event.source() is self
+
+    def dragEnterEvent(self, event):
+        event.acceptProposedAction() if self._own_drag(event) else event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if not self._own_drag(event):
+            event.ignore()
+            return
+        y = event.position().toPoint().y()
+        row = self.rowAt(y)
+        if row < 0:
+            row = self.rowCount()
+        elif y > self.visualRect(self.model().index(row, 0)).center().y():
+            row += 1
+        event.acceptProposedAction()
+        self.reorder(self.rows(), row)
+
+
+class CrateList(QListWidget):
+    """Track rows dropped on a crate are added to it; dropped below the crates, a new one."""
+
+    def __init__(self, dropped):
+        super().__init__()
+        self.dropped = dropped  # dropped(item or None, tracks)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+
+    def dragEnterEvent(self, event):
+        event.acceptProposedAction() if event.mimeData().hasFormat(MIME_TRACKS) else event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        tracks = dragged_tracks(event.mimeData())
+        if not tracks:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        item = self.itemAt(event.position().toPoint())
+        # after the drag has ended: dropped below the crates, a name dialog opens
+        QTimer.singleShot(0, lambda: self.dropped(item, tracks))
 
 
 class Window(QMainWindow):
@@ -78,6 +144,8 @@ class Window(QMainWindow):
         self.read_mixxx()
         self.tracks: list[yt.Track] = []
         self.current: yt.Playlist | None = None  # the playlist in the track table
+        self.crates: dict[str, crates.Crate] = {}  # by name
+        self.crate: crates.Crate | None = None  # the crate in the track table
         self.state: dict[str, tuple[str, str]] = {}  # video id -> (status, tooltip)
         self.queue: deque[yt.Track] = deque()
         self.running: dict[str, QProcess] = {}
@@ -92,6 +160,7 @@ class Window(QMainWindow):
         self.temp = Path(tempfile.mkdtemp(prefix="ytcrate-"))
         self._build()
         self.setAcceptDrops(True)  # a file from Mixxx or ~/Music: its similar tracks
+        self.load_crates()
         self.load_playlists()
 
     # ---- window ---------------------------------------------------------
@@ -133,6 +202,15 @@ class Window(QMainWindow):
         self.followed.customContextMenuRequested.connect(self.followed_menu)
         self.show_followed()
 
+        self.crate_list = CrateList(self._dropped_on_crates)
+        self.crate_list.itemClicked.connect(self.open_crate)
+        self.crate_list.itemActivated.connect(self.open_crate)
+        self.crate_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.crate_list.customContextMenuRequested.connect(self.crate_menu)
+        self.crate_list.setToolTip("Drop tracks on a crate to add them")
+        self.new_crate_button = QPushButton("New crate")
+        self.new_crate_button.clicked.connect(lambda: self.new_crate(open_it=True))
+
         self.genres = QListWidget()
         self.genres.addItems(yt.GENRES)
         self.genres.itemClicked.connect(lambda item: self.open_genre(item.text()))
@@ -151,6 +229,11 @@ class Window(QMainWindow):
         side.setContentsMargins(0, 6, 0, 0)
         side.addWidget(QLabel("<b>My playlists</b>"))
         side.addWidget(self.sidebar, 3)
+        crate_head = QHBoxLayout()
+        crate_head.addWidget(QLabel("<b>Crates</b>"), 1)
+        crate_head.addWidget(self.new_crate_button)
+        side.addLayout(crate_head)
+        side.addWidget(self.crate_list, 2)
         side.addWidget(QLabel("<b>Followed</b>"))
         side.addWidget(self.followed, 2)
         side.addWidget(QLabel("<b>Genres</b>"))
@@ -174,13 +257,22 @@ class Window(QMainWindow):
         self.results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.results.customContextMenuRequested.connect(self.results_menu)
 
-        self.table = TrackTable(self.file_of_row)
+        self.table = TrackTable(self.file_of_row, lambda row: self.tracks[row])
         self.table.doubleClicked.connect(lambda index: self.activate(index.row()))
         self.table.customContextMenuRequested.connect(self.context_menu)
         download = QAction("Download", self.table, shortcut=QKeySequence(Qt.Key.Key_Return))
         download.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
         download.triggered.connect(self.download_selected)
         self.table.addAction(download)
+        for key, slot in (
+            (QKeySequence.StandardKey.Delete, self.remove_from_crate),
+            (QKeySequence("Ctrl+Up"), lambda: self.move_selected(-1)),
+            (QKeySequence("Ctrl+Down"), lambda: self.move_selected(1)),
+        ):
+            action = QAction(self.table, shortcut=key)
+            action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            action.triggered.connect(slot)
+            self.table.addAction(action)
 
         self.heading = QLabel("Pick a playlist or a genre, or search")
         self.back = QPushButton("← Playlists")
@@ -254,8 +346,9 @@ class Window(QMainWindow):
     def reload(self):
         self.library.scan()
         self.read_mixxx()
+        self.load_crates()
         self.load_playlists()
-        self.show_tracks(self.tracks)
+        self.show_tracks(self.crate.tracks if self.crate else self.tracks)
 
     def read_mixxx(self):
         """BPM and key from Mixxx, if its database changed; copied into the track index."""
@@ -263,7 +356,7 @@ class Window(QMainWindow):
             self.index.sync(self.mixxx)
 
     def _select_only(self, keep=None):
-        for side in (self.sidebar, self.followed, self.genres):
+        for side in (self.sidebar, self.crate_list, self.followed, self.genres):
             if side is not keep:
                 side.clearSelection()
                 side.setCurrentItem(None)
@@ -392,6 +485,188 @@ class Window(QMainWindow):
         if 0 <= row < len(self.genre_playlists):
             self._playlist_menu(self.genre_playlists[row], self.results, position)
 
+    # ---- crates ---------------------------------------------------------------
+
+    def load_crates(self):
+        """Read the M3U files in Playlists/. A file a crate names counts as downloaded."""
+        name = self.crate.name if self.crate else None
+        self.crates = {c.name: c for c in crates.load_all(self.music)}
+        for crate in self.crates.values():
+            for vid, path in crate.paths.items():
+                if os.path.exists(path) and not self.library.path(vid):
+                    self.library.files[vid] = path
+        if self.crate is not None:
+            self.crate = self.crates.get(name)
+        self.show_crates()
+
+    def show_crates(self):
+        self.crate_list.clear()
+        for name in sorted(self.crates, key=str.lower):
+            self.crate_list.addItem(QListWidgetItem(name))
+        self._mark_crate()
+
+    def _mark_crate(self):
+        """Select the shown crate in the sidebar and keep the track counts up to date."""
+        for row in range(self.crate_list.count()):
+            item = self.crate_list.item(row)
+            crate = self.crates.get(item.text())
+            if crate is not None:
+                item.setToolTip(f"{len(crate.tracks)} tracks · {crate.file}")
+                if crate is self.crate and self.crate_list.currentItem() is not item:
+                    self.crate_list.setCurrentItem(item)
+
+    def _ask_name(self, title, text="") -> str | None:
+        name, ok = QInputDialog.getText(self, title, "Crate name:", text=text)
+        return name.strip() if ok and name.strip() else None
+
+    def new_crate(self, name=None, tracks=(), open_it=False) -> crates.Crate | None:
+        """A crate with these tracks; a name in use adds them to that crate."""
+        name = name or self._ask_name("New crate")
+        if not name:
+            return None
+        file = crates.file_for(self.music, name)
+        crate = self.crates.get(file.stem) or crates.Crate(file)
+        crate.add(tracks)
+        if not self._save_crate(crate, show=False):
+            return None
+        self.crates[crate.name] = crate
+        self.show_crates()
+        if open_it:
+            self.open_crate(crate.name)
+        else:
+            self.statusBar().showMessage(f"Crate {crate.name}: {len(crate.tracks)} tracks")
+        return crate
+
+    def add_to_crate(self, name, tracks):
+        crate = self.crates.get(name)
+        if crate is None:
+            return
+        added = crate.add(tracks)
+        if self._save_crate(crate):
+            skipped = len(tracks) - added
+            note = f", {skipped} already in it" if skipped else ""
+            self.statusBar().showMessage(f"Added {added} to {name}{note}")
+
+    def _dropped_on_crates(self, item, tracks):
+        if item is None:
+            self.new_crate(tracks=tracks)
+        else:
+            self.add_to_crate(item.text(), tracks)
+
+    def open_crate(self, item_or_name):
+        name = item_or_name if isinstance(item_or_name, str) else item_or_name.text()
+        crate = self.crates.get(name)
+        if crate is None:
+            return
+        self._stop_listing()
+        self._select_only(self.crate_list)
+        self.current = None
+        self.crate = crate
+        self.back.hide()
+        self._mark_crate()
+        # Files downloaded or found elsewhere since it was written: into the M3U
+        if any(self.library.path(t.id) != crate.paths.get(t.id) for t in crate.tracks):
+            self._save_crate(crate, show=False)
+        self._show_crate()
+
+    def _show_crate(self, select=()):
+        crate = self.crate
+        self.heading.setText(f"Crate: {crate.name} ({len(crate.tracks)} tracks)")
+        self.show_tracks(crate.tracks)
+        self.table.clearSelection()  # rows moved: the old selection points elsewhere
+        selection = self.table.selectionModel()
+        for row in select:
+            selection.select(
+                self.table.model().index(row, 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+            )
+
+    def _save_crate(self, crate, show=True, select=()) -> bool:
+        try:
+            crate.save(self.library.path)
+        except OSError as e:
+            self.statusBar().showMessage(f"Could not save crate {crate.name}: {e}")
+            return False
+        self._mark_crate()
+        if show and crate is self.crate:
+            self._show_crate(select)
+        return True
+
+    def remove_from_crate(self):
+        if self.crate is None or not self.table.rows():
+            return
+        rows = self.table.rows()
+        self.crate.remove(rows)
+        self._save_crate(self.crate, select=[min(rows[0], len(self.crate.tracks) - 1)] if self.crate.tracks else [])
+        self.statusBar().showMessage(f"Removed {len(rows)} from {self.crate.name} (files stay)")
+
+    def move_in_crate(self, rows, before):
+        if self.crate is not None and rows:
+            self._save_crate(self.crate, select=self.crate.move(rows, before))
+
+    def move_selected(self, step):
+        rows = self.table.rows()
+        if self.crate is None or not rows:
+            return
+        before = rows[0] - 1 if step < 0 else rows[-1] + 2
+        if 0 <= before <= len(self.crate.tracks):
+            self.move_in_crate(rows, before)
+
+    def rename_crate(self, name, new=None):
+        crate = self.crates.get(name)
+        new = new or self._ask_name("Rename crate", name)
+        if crate is None or not new:
+            return
+        file = crates.file_for(self.music, new)
+        if file.stem in self.crates and self.crates[file.stem] is not crate:
+            self.statusBar().showMessage(f"There is a crate {file.stem} already")
+            return
+        try:
+            os.replace(crate.file, file)
+        except OSError as e:
+            self.statusBar().showMessage(f"Could not rename {name}: {e}")
+            return
+        del self.crates[name]
+        crate.file = file
+        self.crates[crate.name] = crate
+        self.show_crates()
+        if crate is self.crate:
+            self._show_crate()
+
+    def delete_crate(self, name, ask=True):
+        """Deletes the M3U only: the files stay."""
+        crate = self.crates.get(name)
+        if crate is None:
+            return
+        if ask and QMessageBox.question(
+            self, "Delete crate", f"Delete the crate {name}? Its files stay in the music folder."
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            crate.file.unlink(missing_ok=True)
+        except OSError as e:
+            self.statusBar().showMessage(f"Could not delete {name}: {e}")
+            return
+        del self.crates[name]
+        if crate is self.crate:
+            self.crate = None
+            self.heading.setText(f"Deleted crate {name} (files stay)")
+            self.show_tracks([])
+        self.show_crates()
+
+    def crate_menu(self, position):
+        item = self.crate_list.itemAt(position)
+        menu = QMenu(self)
+        menu.addAction("New crate…", lambda: self.new_crate(open_it=True))
+        if item is not None:
+            name = item.text()
+            menu.addAction("Rename…", lambda: self.rename_crate(name))
+            menu.addAction("Delete (files stay)", lambda: self.delete_crate(name))
+        folder = self.music / crates.FOLDER
+        if folder.is_dir():
+            menu.addAction("Open folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        menu.exec(self.crate_list.viewport().mapToGlobal(position))
+
     # ---- genre browser ------------------------------------------------------
 
     def open_genre(self, genre):
@@ -437,6 +712,7 @@ class Window(QMainWindow):
 
     def show_playlists(self, playlists):
         self.genre_playlists = playlists
+        self.crate = None
         self.back.hide()
         self.stack.setCurrentWidget(self.results)
         self._show_follow_button()
@@ -509,6 +785,7 @@ class Window(QMainWindow):
         """List a playlist (or a search if playlist is None) into the track table."""
         self._stop_listing()
         self.current = playlist
+        self.crate = None
         self.heading.setText(f"{heading} …")
         self.back.setVisible(from_genre and bool(self.genre_playlists))
         self.show_tracks([])
@@ -548,6 +825,7 @@ class Window(QMainWindow):
         other artists from it, merged into one list."""
         self._stop_listing()
         self.current = None
+        self.crate = None
         heading = f"Similar to: {seed.title}"
         self.heading.setText(f"{heading} …")
         self.back.hide()
@@ -640,6 +918,7 @@ class Window(QMainWindow):
     def show_tracks(self, tracks):
         self.stack.setCurrentWidget(self.table)
         self._show_follow_button()
+        self.table.reorder = self.move_in_crate if self.crate is not None else None
         if tracks:
             self.read_mixxx()
         self.tracks = tracks
@@ -680,8 +959,9 @@ class Window(QMainWindow):
                 self.table.item(row, column).setToolTip(tip)
         missing = len(self.missing_tracks())
         from_playlist = bool(self.tracks) and self.tracks[0].playlist is not None
-        self.missing.setText(f"Download missing ({missing})" if missing and from_playlist else "Download missing")
-        self.missing.setEnabled(bool(missing and from_playlist))
+        bulk = from_playlist or self.crate is not None
+        self.missing.setText(f"Download missing ({missing})" if missing and bulk else "Download missing")
+        self.missing.setEnabled(bool(missing and bulk))
         if self.running or self.queue:
             self.statusBar().showMessage(f"Downloading {len(self.running)}, waiting {len(self.queue)}")
 
@@ -694,6 +974,18 @@ class Window(QMainWindow):
             return
         menu = QMenu(self)
         menu.addAction("Download", self.download_selected)
+        selected = [self.tracks[row] for row in rows]
+        add = menu.addMenu("Add to crate")
+        for name in self.crates:
+            if self.crates[name] is not self.crate:
+                add.addAction(name, lambda n=name: self.add_to_crate(n, selected))
+        if add.actions():
+            add.addSeparator()
+        add.addAction("New crate…", lambda: self.new_crate(tracks=selected))
+        if self.crate is not None:
+            menu.addAction("Remove from crate", self.remove_from_crate)
+            menu.addAction("Move up", lambda: self.move_selected(-1))
+            menu.addAction("Move down", lambda: self.move_selected(1))
         track, path = self.tracks[rows[0]], self.file_of_row(rows[0])
         menu.addAction("Similar tracks", lambda: self.open_radio(track))
         menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(track.url)))
@@ -779,6 +1071,9 @@ class Window(QMainWindow):
                 self.index.add(track, path, self.mixxx.get(path))
                 if yt.uses_archive(track):
                     self.library.archived.add(track.id)
+                for crate in self.crates.values():  # its path into the M3U
+                    if track.id in crate.ids():
+                        self._save_crate(crate, show=False)
                 self.statusBar().showMessage(f"Ready: {Path(path).name}")
             elif attempt < ATTEMPTS and yt.worth_retrying(error):
                 self._retry(track, attempt + 1)

@@ -1,7 +1,8 @@
 # ytcrate
 
 Search YouTube, your own playlists, playlists by genre and tracks similar to a
-song, download with a double-click, drag the track onto a Mixxx deck.
+song, collect them in crates, download with a double-click, drag the track onto
+a Mixxx deck.
 
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
@@ -32,6 +33,16 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
   window (from Mixxx or a file manager) or paste its path into the search field:
   the video id comes from its `purl` tag. Downloads go to `~/Music/YouTube/`
   like search results.
+- **Crates** (sidebar): your own set lists from any source. "New crate", then
+  drag tracks onto it or right-click them, "Add to crate" (dropped below the
+  crates: a new one). Tracks not downloaded yet can be added; "Download missing"
+  fetches them into the folder of their source (playlist folder, `Followed/`,
+  `YouTube/`). In a crate: drag rows or Ctrl+↑/↓ to reorder, Del removes.
+  Rename and delete by right-click; deleting a crate keeps its files. Stored as
+  `~/Music/Playlists/<crate>.m3u` with paths relative to it, so other players
+  read them too; each track has a `#YTCRATE:{…}` comment with its video id and
+  source, which is all a track not downloaded yet has (players skip it).
+  Entries other tools put in the file are kept at the end.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
 - "✓ ready" is found through the YouTube link in the FLAC tags (`purl`), so

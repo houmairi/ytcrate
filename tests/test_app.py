@@ -311,3 +311,125 @@ def test_similar_tracks_failure_and_replacement(window):
     assert not window.radio_processes
     window.wait(lambda: window.tracks)
     assert radio_ids(window) == ["00000000001", "00000000002", "00000000003"]
+
+
+def drop_on_crates(qt, window, row, rows):
+    """Drag table rows onto the crate in sidebar row (None: below the crates)."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QDropEvent
+
+    data = window.table.mimeData([window.table.item(r, 1) for r in rows])
+    if row is None:
+        point = QPointF(5, window.crate_list.viewport().height() - 2)
+    else:
+        point = QPointF(window.crate_list.visualItemRect(window.crate_list.item(row)).center())
+    drop = QDropEvent(point, Qt.DropAction.CopyAction, data,
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.crate_list.dropEvent(drop)
+    assert drop.isAccepted()
+    for _ in range(5):
+        qt.processEvents()
+
+
+def crate_titles(window):
+    return [t.title for t in window.tracks]
+
+
+def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_path):
+    qt = QApplication.instance()
+    window.resize(1000, 650)
+    own = "https://www.youtube.com/playlist?list=PLown"
+    window._load_tracks(own, "Own", yt.Playlist("Own", own))
+    window.wait(lambda: window.tracks)
+    window.activate(0)
+    window.wait()
+    friday = window.new_crate("Friday: late", tracks=window.tracks[:2])
+    assert friday.name == "Friday： late" and window.crate_list.item(0).text() == friday.name
+    assert window.stack.currentWidget() is window.table and window.crate is None  # stays
+
+    window.search.setText("deep house")
+    window.run_search()
+    window.wait(lambda: window.tracks)
+    drop_on_crates(qt, window, 0, [3, 1])
+    assert len(friday.tracks) == 4
+
+    seed = yt.Track("VXGynIEVjfo", "Love", "Laurent")
+    window.open_radio(seed)
+    window.wait(lambda: window.tracks)
+    window.add_to_crate(friday.name, window.tracks[:2])
+    window.add_to_crate(friday.name, window.tracks[:1])  # once only
+    assert len(friday.tracks) == 6
+    radio = window.tracks[:2]
+
+    # dropped below the crates: a new one, its name asked for
+    window.show_tracks(tracks(2))
+    window._ask_name = lambda *_: "Spare"
+    drop_on_crates(qt, window, None, [0])
+    assert sorted(window.crates) == ["Friday： late", "Spare"]
+
+    window.open_crate(friday.name)
+    assert window.heading.text() == "Crate: Friday： late (6 tracks)"
+    assert window.crate_list.currentItem().text() == friday.name
+    assert crate_titles(window) == ["Track 1", "Track 2", "Found 1", "Found 3", radio[0].title, radio[1].title]
+    assert window.table.item(0, 0).text() == "✓ ready"
+    assert window.missing.text() == "Download missing (5)"
+    window.table.selectRow(4)
+    window.move_selected(-1)
+    window.move_selected(-1)
+    assert crate_titles(window)[2] == radio[0].title and window.table.rows() == [2]
+    window.move_in_crate([0], 6)  # dragged to the end
+    window.table.selectRow(0)
+    window.remove_from_crate()
+    assert crate_titles(window) == [radio[0].title, "Found 1", "Found 3", radio[1].title, "Track 1"]
+
+    lines = (tmp_path / "music" / "Playlists" / "Friday： late.m3u").read_text().splitlines()
+    assert lines[0] == "#EXTM3U" and "../Own/00000000001.flac" == lines[-1]
+    assert [line for line in lines if not line.startswith("#")] == ["../Own/00000000001.flac"]
+
+    window.close()
+    again = make_window(qt, tmp_path)
+    try:
+        assert [again.crate_list.item(r).text() for r in range(2)] == ["Friday： late", "Spare"]
+        again.open_crate(again.crate_list.item(0))
+        assert [t.title for t in again.tracks] == [radio[0].title, "Found 1", "Found 3", radio[1].title, "Track 1"]
+        assert again.table.item(4, 0).text() == "✓ ready"  # the file the M3U names
+        assert again.missing.text() == "Download missing (4)"
+        again.download_missing()
+        again.wait()
+        assert [again.table.item(r, 0).text() for r in range(5)] == ["✓ ready"] * 5
+        assert not again.missing.isEnabled()
+        # each into the folder of its source: the own track keeps its playlist (and archive)
+        assert yt.uses_archive(again.tracks[4]) and not yt.uses_archive(again.tracks[1])
+        paths = [l for l in again.crates["Friday： late"].file.read_text().splitlines() if not l.startswith("#")]
+        assert paths == [f"../YouTube/{radio[0].id}.flac", "../YouTube/search00001.flac",
+                         "../YouTube/search00003.flac", f"../YouTube/{radio[1].id}.flac",
+                         "../Own/00000000001.flac"]
+
+        again.rename_crate("Friday： late", "Saturday")
+        assert again.heading.text() == "Crate: Saturday (5 tracks)"
+        assert not (again.music / "Playlists" / "Friday： late.m3u").exists()
+        again.rename_crate("Saturday", "Spare")  # taken
+        assert "Saturday" in again.crates
+        again.delete_crate("Saturday", ask=False)
+        assert sorted(again.crates) == ["Spare"] and again.crate is None and again.tracks == []
+        assert not (again.music / "Playlists" / "Saturday.m3u").exists()
+        assert len(list(again.music.glob("YouTube/*.flac"))) == 4  # files stay
+    finally:
+        again.close()
+
+
+def test_crate_rows_dragged_within_the_table_reorder(window):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QDropEvent
+
+    crate = window.new_crate("Set", tracks=tracks(3), open_it=True)
+    assert window.table.reorder is not None
+    window.table.selectRow(0)
+    window.table._own_drag = lambda event: True  # a synthetic event has no drag source
+    bottom = window.table.visualRect(window.table.model().index(2, 0)).bottom() - 1
+    drop = QDropEvent(QPointF(5, bottom), Qt.DropAction.CopyAction, window.table.mimeData([]),
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.table.dropEvent(drop)
+    assert [t.title for t in crate.tracks] == ["Track 2", "Track 3", "Track 1"]
+    window._load_tracks("https://www.youtube.com/playlist?list=PLx", "List", None)
+    assert window.table.reorder is None and window.crate is None

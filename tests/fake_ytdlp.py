@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Stands in for yt-dlp: fails with the messages in $FAKE_ERRORS first, then works."""
+"""Stands in for yt-dlp: fails with the messages in $FAKE_ERRORS first, then works.
+
+Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder"."""
 import hashlib
 import json
 import os
@@ -24,6 +26,8 @@ if "-J" in args:
              "title": f"Mix {n}", "channel": "Curator"}
             for n, pid in enumerate([f"PL{n:03d}" for n in range(24)] + ["PLbroken"])
         ]
+    elif urls[0].startswith("ytsearch"):  # a search: 5 videos
+        entries = [{"id": f"search{n:05d}", "title": f"Found {n}", "channel": "Finder"} for n in range(5)]
     elif "list=RD" in urls[0]:  # a mix: the seed, 12 by its artist, then 48 by others
         vid = urls[0].split("v=")[1][:11]
         if vid.startswith("broken"):
