@@ -1,4 +1,5 @@
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -194,3 +195,26 @@ def test_flac_info(tmp_path):
     assert flac_info(flac_file(tmp_path / "a.flac", "a")) == (48000, 2, 3.0)
     (tmp_path / "b.flac").write_bytes(b"fLaC")
     assert flac_info(tmp_path / "b.flac") is None and flac_info(tmp_path / "none.flac") is None
+
+
+def test_genres_go_into_mixxx_over_none_and_youtube_categories(mixxx, tmp_path):
+    db, known = mixxx
+    others = [flac_file(tmp_path / "music" / f"{n}.flac", n) for n in "abc"]
+    connection = sqlite3.connect(db)
+    for number, (path, genre) in enumerate(zip(others, ["Music", "Soul", "House"]), 2):
+        connection.execute("INSERT INTO track_locations (id, location) VALUES (?, ?)", (number, path))
+        connection.execute("INSERT INTO library (title, location, genre) VALUES (?, ?, ?)",
+                           (Path(path).stem, number, genre))
+    connection.commit()
+    connection.close()
+    genres = {known: "Techno", others[0]: "Techno", others[1]: "Techno", others[2]: "Techno",
+              str(tmp_path / "music" / "unknown.flac"): "Techno"}
+    # known: no genre in Mixxx; a: yt-dlp's category; b: the user's own; c: ytcrate replaced it
+    result = sync(db, {}, lambda: False, genres, {others[2]: "House"})
+    assert result.changed and result.genres == 3 and result.backup.is_file()
+    assert query(db, "SELECT title, genre FROM library ORDER BY id") == [
+        ("Known", "Techno"), ("a", "Techno"), ("b", "Soul"), ("c", "Techno")]
+    again = sync(db, {}, lambda: False, genres, {others[2]: "House"})
+    assert not again.changed and again.genres == 0
+    # a YouTube category in the file is no genre: Mixxx keeps what it has
+    assert not sync(db, {}, lambda: False, {others[1]: "Music"}).changed
