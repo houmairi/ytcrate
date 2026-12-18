@@ -1,7 +1,7 @@
 # ytcrate
 
-Search YouTube, your own playlists, playlists by genre and tracks similar to a song, download with a double-click, drag the
-track onto a Mixxx deck.
+Search YouTube, your own playlists, playlists by genre and tracks similar to a
+song, download with a double-click, drag the track onto a Mixxx deck.
 
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
