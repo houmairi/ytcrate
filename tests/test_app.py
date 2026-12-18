@@ -235,12 +235,12 @@ def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
     make_mixxx(mixxx, [(path, 123.97, "Am"), ("/elsewhere.flac", 90.0, "C")])
     window.reload()
     assert window.table.item(0, app_module.BPM).text() == "124"
-    assert window.table.item(0, app_module.KEY).text() == "Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A Am"
     assert window.index.get("00000000001")["key"] == "Am"
     # Mixxx forgot the track: the index still knows
     mixxx.unlink()
     window.reload()
-    assert window.table.item(0, app_module.KEY).text() == "Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A Am"
 
 
 def test_find_bpm_and_key_before_download(window, tmp_path, monkeypatch):
@@ -259,7 +259,7 @@ def test_find_bpm_and_key_before_download(window, tmp_path, monkeypatch):
     assert window.table.item(1, app_module.BPM).text() == "…"
     window.wait(lambda: not window.to_analyse)
     assert [window.table.item(r, app_module.BPM).text() for r in range(3)] == ["124", "124", ""]
-    assert window.table.item(0, app_module.KEY).text() == "Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A Am"
     assert not window.library.files and not list(window.music.rglob("*.wav"))  # nothing is kept
     assert not any("BPM" in a.text() for a in window.track_menu([0, 1, 2]).actions())
 
@@ -636,3 +636,64 @@ def test_set_genre_in_the_context_menu_only_for_files(window):
     texts = [[a.text() for a in window.track_menu(rows).actions()] for rows in ([0, 1, 2], [0], [2])]
     assert "Set genre of 2 files…" in texts[0] and "Set genre…" in texts[1]
     assert not any("genre" in a for a in texts[2])
+
+
+def shown(window):
+    return [row for row in range(window.table.rowCount()) if not window.table.isRowHidden(row)]
+
+
+def mix_list(window):
+    """Six tracks: a seed at 124 BPM in Am, two that fit, two that do not, one not analysed."""
+    rows = tracks(6)
+    for track, values in zip(rows, [(124, "Am"), (126, "C"), (124, "F#"), (62, "Em"), None, (140, "Am")]):
+        if values:
+            window.index.set_analysed(track.id, *values)
+    window.show_tracks(rows)
+    return rows
+
+
+def test_mixes_with_this_track(window, tmp_path, monkeypatch):
+    rows = mix_list(window)
+    assert window.table.item(0, app_module.KEY).text() == "8A Am"
+    entry = next(a for a in window.track_menu([0]).actions() if a.text() == "Mixes with this track")
+    assert entry.isEnabled()
+    needs = next(a for a in window.track_menu([4]).actions() if a.text().startswith("Mixes with"))
+    assert not needs.isEnabled()
+
+    entry.trigger()
+    assert shown(window) == [0, 1, 3]
+    assert window.mix_bar.isVisibleTo(window)
+    assert "3 of 6 tracks, 1 without BPM or key left out" in window.mix_label.text()
+    assert window.mix_find.text() == "Find BPM and key (1)" and window.mix_find.isVisibleTo(window)
+    window.table.selectAll()
+    assert window.table.rows() == [0, 1, 3]  # Ctrl+A takes only what shows
+    assert window.missing.text() == "Download missing (3)"
+
+    # The one left out is analysed: it fits, so it shows up
+    audio = save(tmp_path / "audio.wav", song(124, [57, 60, 64, 69], seconds=20))
+    monkeypatch.setenv("FAKE_AUDIO", str(audio))
+    window.mix_find.click()
+    window.wait(lambda: not window.to_analyse)
+    assert shown(window) == [0, 1, 3, 4]
+    assert "4 of 6 tracks" in window.mix_label.text() and "left out" not in window.mix_label.text()
+    assert not window.mix_find.isVisibleTo(window)
+
+    window.mix_all.click()
+    assert shown(window) == list(range(6)) and not window.mix_bar.isVisibleTo(window)
+    window.show_mixes(rows[0])
+    window.open_genre("Techno")  # another list: the filter ends
+    assert window.mix_seed is None and not window.mix_bar.isVisibleTo(window)
+
+
+def test_mixes_in_a_crate_move_past_hidden_rows(window):
+    rows = mix_list(window)
+    window.new_crate("Set", tracks=rows, open_it=True)
+    window.show_mixes(rows[0])
+    assert shown(window) == [0, 1, 3]
+    window.table.selectRow(3)
+    window.move_selected(-1)  # over the hidden row 2
+    assert [t.id for t in window.crate.tracks][:4] == [rows[0].id, rows[3].id, rows[1].id, rows[2].id]
+    assert window.mix_seed is rows[0] and shown(window) == [0, 1, 2]
+    window.table.selectRow(0)
+    window.remove_from_crate()  # the seed itself: the filter stays on its values
+    assert window.mix_seed is rows[0] and shown(window) == [0, 1]

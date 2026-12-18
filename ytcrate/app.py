@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 from collections import deque
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -19,7 +20,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mixxx_sync, update, yt
+from . import crates, index, mix, mixxx_sync, update, yt
 from .library import Library, flac_tags, real_genre, video_id
 
 PARALLEL = 2
@@ -66,17 +67,18 @@ class TrackTable(QTableWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header = self.horizontalHeader()
         header.setSectionResizeMode(TITLE, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((STATUS, 110), (CHANNEL, 200), (LENGTH, 70), (BPM, 60), (KEY, 50)):
+        for column, width in ((STATUS, 110), (CHANNEL, 200), (LENGTH, 70), (BPM, 60), (KEY, 75)):
             self.setColumnWidth(column, width)
 
     def rows(self) -> list[int]:
-        return sorted({i.row() for i in self.selectedIndexes()})
+        """Selected rows that are shown (Ctrl+A also selects the ones a filter hides)."""
+        return sorted({i.row() for i in self.selectedIndexes() if not self.isRowHidden(i.row())})
 
     def supportedDropActions(self):
         return Qt.DropAction.CopyAction
 
     def mimeData(self, items):
-        rows = sorted({i.row() for i in items})
+        rows = sorted({i.row() for i in items if not self.isRowHidden(i.row())})
         paths = [self.file_of(row) for row in rows]
         data = QMimeData()
         data.setUrls([QUrl.fromLocalFile(p) for p in paths if p])
@@ -154,6 +156,8 @@ class Window(QMainWindow):
         self.current: yt.Playlist | None = None  # the playlist in the track table
         self.crates: dict[str, crates.Crate] = {}  # by name
         self.crate: crates.Crate | None = None  # the crate in the track table
+        self.mix_seed: yt.Track | None = None  # "Mixes with this track": only rows that fit it show
+        self.mix_left_out: list[yt.Track] = []  # rows hidden for lack of BPM or key
         self.state: dict[str, tuple[str, str]] = {}  # video id -> (status, tooltip)
         self.queue: deque[yt.Track] = deque()
         self.running: dict[str, QProcess] = {}
@@ -305,6 +309,19 @@ class Window(QMainWindow):
         head.addWidget(self.back)
         head.addWidget(self.heading, 1)
         head.addWidget(self.follow_button)
+        self.mix_label = QLabel()
+        self.mix_find = QPushButton()
+        self.mix_find.setToolTip("Find BPM and key of the tracks left out; they show up if they fit")
+        self.mix_find.clicked.connect(lambda: self.analyse(self.mix_left_out))
+        self.mix_all = QPushButton("Show all")
+        self.mix_all.clicked.connect(self.show_all)
+        self.mix_bar = QWidget()
+        mix_row = QHBoxLayout(self.mix_bar)
+        mix_row.setContentsMargins(0, 0, 0, 0)
+        mix_row.addWidget(self.mix_label, 1)
+        mix_row.addWidget(self.mix_find)
+        mix_row.addWidget(self.mix_all)
+        self.mix_bar.hide()
         self.stack = QStackedWidget()
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.results)
@@ -312,6 +329,7 @@ class Window(QMainWindow):
         layout = QVBoxLayout(right)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.addLayout(head)
+        layout.addWidget(self.mix_bar)
         layout.addWidget(self.stack)
 
         splitter = QSplitter()
@@ -646,6 +664,7 @@ class Window(QMainWindow):
         self._select_only(self.crate_list)
         self.current = None
         self.crate = crate
+        self.end_mix()
         self.back.hide()
         self._mark_crate()
         # Files downloaded or found elsewhere since it was written: into the M3U
@@ -693,7 +712,12 @@ class Window(QMainWindow):
         rows = self.table.rows()
         if self.crate is None or not rows:
             return
-        before = rows[0] - 1 if step < 0 else rows[-1] + 2
+        # Past the next row that shows: a filter may hide the ones in between
+        shown = [r for r in range(len(self.crate.tracks)) if not self.table.isRowHidden(r)]
+        if step < 0:
+            before = max((r for r in shown if r < rows[0]), default=-1)
+        else:
+            before = min((r for r in shown if r > rows[-1]), default=len(self.crate.tracks)) + 1
         if 0 <= before <= len(self.crate.tracks):
             self.move_in_crate(rows, before)
 
@@ -865,6 +889,7 @@ class Window(QMainWindow):
     def show_playlists(self, playlists):
         self.genre_playlists = playlists
         self.crate = None
+        self.end_mix()
         self.back.hide()
         self.stack.setCurrentWidget(self.results)
         self._show_follow_button()
@@ -938,6 +963,7 @@ class Window(QMainWindow):
         self._stop_listing()
         self.current = playlist
         self.crate = None
+        self.end_mix()
         self.heading.setText(f"{heading} …")
         self.back.setVisible(from_genre and bool(self.genre_playlists))
         self.show_tracks([])
@@ -978,6 +1004,7 @@ class Window(QMainWindow):
         self._stop_listing()
         self.current = None
         self.crate = None
+        self.end_mix()
         heading = f"Similar to: {seed.title}"
         self.heading.setText(f"{heading} …")
         self.back.hide()
@@ -1100,6 +1127,11 @@ class Window(QMainWindow):
 
     def refresh(self):
         analysing = {t.id for t in self.to_analyse}
+        seed = self.bpm_key(self.mix_seed) if self.mix_seed else None
+        if self.mix_seed and not self.fits_seed(seed):
+            self.end_mix()
+            seed = None
+        fitting, self.mix_left_out = 0, []
         for row, track in enumerate(self.tracks):
             text, tip, color = self.status_of(track)
             item = self.table.item(row, STATUS)
@@ -1107,11 +1139,23 @@ class Window(QMainWindow):
             item.setForeground(color or self.palette().text())
             bpm, key = self.bpm_key(track) or (None, "")
             self.table.item(row, BPM).setText("…" if track.id in analysing else index.format_bpm(bpm))
-            self.table.item(row, KEY).setText(key)
+            self.table.item(row, KEY).setText(mix.format_key(key))
+            fit = mix.fits(seed, (bpm, key)) if seed else True
+            self.table.setRowHidden(row, not fit)
+            fitting += bool(fit)
+            if fit is None:
+                self.mix_left_out.append(track)
             path = self.library.path(track.id)
             self.table.item(row, GENRE).setText(self.library.genre(path) if path else track.genre)
             for column in range(len(HEADERS)):
                 self.table.item(row, column).setToolTip(tip)
+        if seed:
+            left_out = len(self.mix_left_out)
+            text = f"Mixes with <b>{escape(self.mix_seed.title)}</b>: {fitting} of {len(self.tracks)} tracks"
+            self.mix_label.setText(text + (f", {left_out} without BPM or key left out" if left_out else ""))
+            findable = len(self.without_bpm(self.mix_left_out))
+            self.mix_find.setText(f"Find BPM and key ({findable})")
+            self.mix_find.setVisible(bool(findable))
         missing = len(self.missing_tracks())
         from_playlist = bool(self.tracks) and self.tracks[0].playlist is not None
         bulk = from_playlist or self.crate is not None
@@ -1119,6 +1163,28 @@ class Window(QMainWindow):
         self.missing.setEnabled(bool(missing and bulk))
         if self.running or self.queue:
             self.statusBar().showMessage(f"Downloading {len(self.running)}, waiting {len(self.queue)}")
+
+    @staticmethod
+    def fits_seed(values) -> bool:
+        """BPM and key that "Mixes with this track" can go by."""
+        return bool(values and values[0] and mix.camelot(values[1]))
+
+    def show_mixes(self, track):
+        """Only the tracks in the list that fit this one in key and tempo."""
+        if not self.fits_seed(self.bpm_key(track)):
+            return
+        self.mix_seed = track
+        self.mix_bar.show()
+        self.refresh()
+
+    def end_mix(self):
+        self.mix_seed = None
+        self.mix_left_out = []
+        self.mix_bar.hide()
+
+    def show_all(self):
+        self.end_mix()
+        self.refresh()
 
     def file_of_row(self, row):
         return self.library.path(self.tracks[row].id) if row < len(self.tracks) else None
@@ -1151,6 +1217,10 @@ class Window(QMainWindow):
             several = f" of {len(unknown)} tracks" if len(unknown) > 1 else ""
             menu.addAction(f"Find BPM and key{several}", lambda: self.analyse(unknown))
         track, path = self.tracks[rows[0]], self.file_of_row(rows[0])
+        if self.fits_seed(self.bpm_key(track)):
+            menu.addAction("Mixes with this track", lambda: self.show_mixes(track))
+        else:
+            menu.addAction("Mixes with this track (needs BPM and key)").setEnabled(False)
         menu.addAction("Similar tracks", lambda: self.open_radio(track))
         menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(track.url)))
         if path:
@@ -1250,8 +1320,9 @@ class Window(QMainWindow):
 
     def missing_tracks(self):
         return [
-            t for t in self.tracks
-            if t.available and not self.library.path(t.id) and not self.is_busy(t)
+            t for row, t in enumerate(self.tracks)
+            if not self.table.isRowHidden(row)  # a filter hides it
+            and t.available and not self.library.path(t.id) and not self.is_busy(t)
             # In the archive without a file: deleted on purpose, only on request
             and not (yt.uses_archive(t) and t.id in self.library.archived)
         ]
