@@ -90,6 +90,10 @@ class TrackIndex:
         )
         self.db.commit()
 
+    def set_genre(self, vid: str, genre: str):
+        self.db.execute("UPDATE tracks SET genre = ? WHERE id = ?", (genre, vid))
+        self.db.commit()
+
     def get(self, vid: str) -> dict | None:
         row = self.db.execute(f"SELECT {', '.join(COLUMNS)} FROM tracks WHERE id = ?", (vid,)).fetchone()
         return dict(zip(COLUMNS, row)) if row else None

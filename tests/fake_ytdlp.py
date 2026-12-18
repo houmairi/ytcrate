@@ -57,6 +57,12 @@ if errors:
 folder = Path(home, os.path.dirname(args[args.index("-o") + 1]))
 folder.mkdir(parents=True, exist_ok=True)
 file = folder / (args[-1][-11:] + ".flac")
-file.write_bytes(b"fLaC")
+# Like yt-dlp's files: STREAMINFO, tags with YouTube's category as GENRE, padding, audio
+tag = b"GENRE=Music"
+comment = (4).to_bytes(4, "little") + b"fake" + (1).to_bytes(4, "little") + len(tag).to_bytes(4, "little") + tag
+file.write_bytes(
+    b"fLaC" + b"\x00" + (34).to_bytes(3, "big") + bytes(34) + b"\x04" + len(comment).to_bytes(3, "big")
+    + comment + b"\x81" + (100).to_bytes(3, "big") + bytes(100) + b"audio"
+)
 print("ytcrate-progress  50.0%")
 print(f"ytcrate-file {file}")

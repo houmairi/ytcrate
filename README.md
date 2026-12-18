@@ -57,6 +57,16 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
   Mixxx has not scanned yet are added to its library right away; Mixxx reads their
   tags when it loads them and adds BPM and key when it analyses them. Without
   the window: `./ytcrate.sh --sync-mixxx` (e.g. before starting Mixxx).
+- **Genre tag**: a track from a genre playlist (or a followed playlist found
+  under a genre, or a crate entry from one) gets that genre in its FLAC `GENRE`
+  tag when it is downloaded. Right-click files, "Set genre…" for several at
+  once (pick or type one). yt-dlp itself puts the YouTube category ("Music",
+  "Entertainment" …) there, which counts as no genre; a file with a real genre
+  of its own is only overwritten after asking. The Genre column shows the tag.
+  Mixxx does not read the tags of tracks it knows again on a rescan, so the
+  genres also go into Mixxx's library with the crates (while it is closed),
+  over an empty genre, a YouTube category or the genre ytcrate replaced, never
+  over one set in Mixxx.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
 - "✓ ready" is found through the YouTube link in the FLAC tags (`purl`), so
