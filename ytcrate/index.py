@@ -75,6 +75,8 @@ class TrackIndex:
             " id TEXT PRIMARY KEY, title TEXT, channel TEXT, playlist TEXT, source TEXT,"
             " genre TEXT, path TEXT, bpm REAL, key TEXT, added INTEGER)"
         )
+        # Found by ytcrate itself (analyse.py), mostly for tracks not downloaded
+        self.db.execute("CREATE TABLE IF NOT EXISTS analysed (id TEXT PRIMARY KEY, bpm REAL, key TEXT)")
         self.db.commit()
 
     def add(self, track, path: str, bpm_key: tuple[float | None, str] | None = None):
@@ -98,9 +100,17 @@ class TrackIndex:
         row = self.db.execute(f"SELECT {', '.join(COLUMNS)} FROM tracks WHERE id = ?", (vid,)).fetchone()
         return dict(zip(COLUMNS, row)) if row else None
 
+    def set_analysed(self, vid: str, bpm: float | None, key: str):
+        self.db.execute("INSERT OR REPLACE INTO analysed VALUES (?, ?, ?)", (vid, bpm, key))
+        self.db.commit()
+
     def bpm_key(self, vid: str) -> tuple[float | None, str] | None:
-        row = self.db.execute("SELECT bpm, key FROM tracks WHERE id = ?", (vid,)).fetchone()
-        return (row[0], row[1] or "") if row and (row[0] or row[1]) else None
+        """What Mixxx said last, else what ytcrate found."""
+        for table in ("tracks", "analysed"):
+            row = self.db.execute(f"SELECT bpm, key FROM {table} WHERE id = ?", (vid,)).fetchone()
+            if row and (row[0] or row[1]):
+                return row[0], row[1] or ""
+        return None
 
     def sync(self, mixxx: Mixxx) -> int:
         """Copy BPM and key from Mixxx for indexed files. Returns how many rows changed."""

@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+from test_analyse import save, song
 from test_index import make_mixxx
 from test_library import flac
 from ytcrate import app as app_module
@@ -240,6 +241,47 @@ def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
     mixxx.unlink()
     window.reload()
     assert window.table.item(0, app_module.KEY).text() == "Am"
+
+
+def test_find_bpm_and_key_before_download(window, tmp_path, monkeypatch):
+    audio = save(tmp_path / "audio.wav", song(124, [57, 60, 64, 69], seconds=20))
+    monkeypatch.setenv("FAKE_AUDIO", str(audio))
+    errors = Path(f"{audio}.errors")
+    errors.write_text("\n".join([DENIED] * 2))  # tried again
+    rows = tracks(3)
+    rows[2].duration = 3 * 60 * 60  # a DJ set
+    window.show_tracks(rows)
+    entries = [a.text() for a in window.track_menu([0, 1, 2]).actions()]
+    assert "Find BPM and key of 2 tracks" in entries
+    window.analyse(rows)
+    window.analyse(rows)  # a second click queues nothing twice
+    assert len(window.to_analyse) == 2
+    assert window.table.item(1, app_module.BPM).text() == "…"
+    window.wait(lambda: not window.to_analyse)
+    assert [window.table.item(r, app_module.BPM).text() for r in range(3)] == ["124", "124", ""]
+    assert window.table.item(0, app_module.KEY).text() == "Am"
+    assert not window.library.files and not list(window.music.rglob("*.wav"))  # nothing is kept
+    assert not any("BPM" in a.text() for a in window.track_menu([0, 1, 2]).actions())
+
+    # downloaded and analysed by Mixxx: its values win
+    window.download(rows[:1])
+    window.wait()
+    assert window.table.item(0, app_module.BPM).text() == "124"
+    make_mixxx(tmp_path / "mixxxdb.sqlite", [(window.library.path(rows[0].id), 125.0, "C")])
+    window.reload()
+    assert window.table.item(0, app_module.BPM).text() == "125"
+
+
+def test_bpm_and_key_not_found(window, tmp_path, monkeypatch):
+    audio = tmp_path / "audio.wav"
+    monkeypatch.setenv("FAKE_AUDIO", str(audio))
+    Path(f"{audio}.errors").write_text("ERROR: [youtube] 1: Video unavailable")
+    window.show_tracks(tracks(1))
+    window.analyse(window.tracks)
+    window.wait(lambda: not window.to_analyse)
+    assert "Video unavailable" in window.statusBar().currentMessage()
+    assert window.table.item(0, app_module.BPM).text() == ""
+    assert window.without_bpm(window.tracks)  # can be tried again
 
 
 def radio_ids(window):

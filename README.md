@@ -10,7 +10,8 @@ a Mixxx deck.
     python3 -m ytcrate.update   # only update ytcrate
     python3 -m pytest       # tests
 
-Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
+Needs PySide6, yt-dlp and ffmpeg, and numpy for "Find BPM and key". Node is used by
+yt-dlp if present.
 
 - **Playlist tracks** go to `~/Music/<playlist>/NNN - Title.flac` and into
   `~/Music/archive.txt`: same layout and archive as the yt-dlp playlist command,
@@ -27,7 +28,14 @@ Needs PySide6, yt-dlp and ffmpeg. Node is used by yt-dlp if present.
 - **Track index** `~/Music/ytcrate.sqlite`: every download with its title,
   channel, source playlist or search, genre, file, BPM and key. BPM and key
   come from Mixxx's library (`~/.mixxx/mixxxdb.sqlite`, opened read-only, safe
-  while Mixxx runs) and show as columns; they are not computed by ytcrate.
+  while Mixxx runs) and show as columns.
+- **BPM and key before downloading**: select tracks (Ctrl+A for all), right-click,
+  "Find BPM and key". ytcrate fetches the audio a download would get, analyses it
+  and keeps only the result; about 2-3 s per track, one at a time, with pauses from
+  5 waiting tracks on. It does what Mixxx does with its default settings
+  (`ytcrate/analyse.py`, a port of Mixxx's GPL code): on 1060 tracks, 99% had the
+  same BPM and key as in Mixxx (2026-12-18). Once Mixxx has analysed the file, its
+  values are shown. Tracks over 20 minutes are left out.
 - **Similar tracks** (right-click a track): a "song radio" of about 25 tracks,
   merged from YouTube's automatic mix of the track (`RD<video id>`) and the mixes
   of two tracks by other artists from it, at most 4 per channel, without the
