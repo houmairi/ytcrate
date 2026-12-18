@@ -80,6 +80,29 @@ class Track:
     def available(self):
         return self.title not in ("[Private video]", "[Deleted video]")
 
+    def to_dict(self) -> dict:
+        """Everything needed to download it later into the same folder (crates keep this)."""
+        data = {"id": self.id, "title": self.title, "channel": self.channel}
+        if self.duration:
+            data["duration"] = self.duration
+        if self.playlist is not None:
+            data |= {"playlist": self.playlist, "index": self.index}
+        if self.followed:
+            data["followed"] = True
+        data |= {k: v for k, v in (("source", self.source), ("genre", self.genre)) if v}
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Track":
+        duration = data.get("duration")
+        playlist = data.get("playlist")
+        return cls(
+            str(data["id"]), str(data.get("title") or data["id"]), str(data.get("channel") or ""),
+            int(duration) if isinstance(duration, (int, float)) and duration else None,
+            None if playlist is None else str(playlist), int(data.get("index") or 0),
+            bool(data.get("followed")), str(data.get("source") or ""), str(data.get("genre") or ""),
+        )
+
 
 def ytdlp() -> str:
     return shutil.which("yt-dlp") or os.path.expanduser("~/.local/bin/yt-dlp")
