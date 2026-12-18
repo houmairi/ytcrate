@@ -30,6 +30,23 @@ def flac_tags(path) -> dict[str, str]:
     return {}
 
 
+def flac_info(path) -> tuple[int, int, float] | None:
+    """(sample rate, channels, seconds) from a FLAC file's STREAMINFO, or None if unreadable."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+            data = f.read(34)
+    except OSError:
+        return None
+    if len(head) < 8 or head[:4] != b"fLaC" or head[4] & 0x7F != 0 or len(data) < 34:
+        return None
+    bits = int.from_bytes(data[10:18], "big")  # 20 rate, 3 channels-1, 5 bits-1, 36 samples
+    rate, channels, samples = bits >> 44, ((bits >> 41) & 0x7) + 1, bits & 0xFFFFFFFFF
+    if not rate:
+        return None
+    return rate, channels, samples / rate
+
+
 def _parse_comments(data: bytes) -> dict[str, str]:
     def u32(pos):
         return struct.unpack_from("<I", data, pos)[0]

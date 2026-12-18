@@ -433,3 +433,61 @@ def test_crate_rows_dragged_within_the_table_reorder(window):
     assert [t.title for t in crate.tracks] == ["Track 2", "Track 3", "Track 1"]
     window._load_tracks("https://www.youtube.com/playlist?list=PLx", "List", None)
     assert window.table.reorder is None and window.crate is None
+
+
+def test_crates_go_into_mixxx_once_it_is_closed(window, tmp_path):
+    import sqlite3
+
+    from test_mixxx_sync import SCHEMA, crate, playlist
+
+    db = tmp_path / "mixxxdb.sqlite"
+    connection = sqlite3.connect(db)
+    connection.executescript(SCHEMA)
+    connection.close()
+    window.mixxx_timer.setInterval(10)
+    window.mixxx_running = lambda: True
+    window.show_tracks(tracks(3))
+    window.download_missing()
+    window.wait()
+    window.new_crate("Set: one", tracks=[*window.tracks[::-1], yt.Track("b" * 11, "Not downloaded")])
+    assert window.mixxx_pending and window.mixxx_timer.isActive()
+    assert not window.sync_mixxx() and window.mixxx_timer.isActive()  # keeps trying
+    assert "once it is closed" in window.mixxx_label.text()
+    assert crate(db, "ytcrate: Set： one") == []  # Mixxx runs: not a byte written
+
+    window.mixxx_running = lambda: False  # Mixxx closed: the timer writes them in
+    window.wait(lambda: not window.mixxx_pending)
+    assert playlist(db, "ytcrate: Set： one") == ["Track 3", "Track 2", "Track 1"]
+    assert crate(db, "ytcrate: Set： one") == ["Track 1", "Track 2", "Track 3"]
+    assert window.mixxx_label.text() == "Mixxx: 1 crates" and not window.mixxx_timer.isActive()
+
+    window.rename_crate("Set： one", "Two")
+    window.wait(lambda: not window.mixxx_pending)
+    assert sqlite3.connect(db).execute("SELECT name FROM crates").fetchall() == [("ytcrate: Two",)]
+    window.mixxx_running = lambda: True
+    window.delete_crate("Two", ask=False)
+    window.mixxx_running = lambda: False
+    window.close()  # the last change goes in on close
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM crates").fetchall() == [(0,)]
+
+
+def test_sync_mixxx_command(tmp_path, capsys):
+    import sqlite3
+
+    from test_mixxx_sync import SCHEMA, flac_file, playlist
+    from ytcrate import crates
+
+    music = tmp_path / "music"
+    file = flac_file(music / "YouTube" / "a.flac", "A")
+    box = crates.Crate(crates.file_for(music, "Set"), tracks=[yt.Track("a" * 11, "A")])
+    box.save({"a" * 11: file}.get)
+    db = tmp_path / "mixxxdb.sqlite"
+    assert app_module.sync_mixxx(music, db) == 1  # no Mixxx library yet
+    sqlite3.connect(db).executescript(SCHEMA)
+    app_module.mixxx_sync.running, running = (lambda: False), app_module.mixxx_sync.running
+    try:
+        assert app_module.sync_mixxx(music, db) == 0
+    finally:
+        app_module.mixxx_sync.running = running
+    assert playlist(db, "ytcrate: Set") == ["A"]
+    assert "1 crates in Mixxx, 1 new tracks" in capsys.readouterr().out
