@@ -24,15 +24,15 @@ def window(tmp_path, monkeypatch):
     music.mkdir()
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     window = app_module.Window(music, settings)
-    window.wait = lambda: _wait(qt, window)
+    window.wait = lambda until=None: _wait(qt, window, until)
     yield window
     window.close()
     assert not window.temp.exists()
 
 
-def _wait(qt, window):
+def _wait(qt, window, until=None):
     end = time.time() + 20
-    while window.running or window.queue:
+    while window.running or window.queue or (until and not until()):
         assert time.time() < end, "downloads did not finish"
         qt.processEvents()
         time.sleep(0.005)
@@ -49,13 +49,13 @@ def test_download_missing_and_drag(window):
     window.download_missing()  # a second click must not queue anything twice
     assert len(window.queue) + len(window.running) == 8
     window.wait()
-    assert len(list(window.music.glob("*.flac"))) == 8
+    assert len(list(window.music.glob("p/*.flac"))) == 8
     assert window.table.item(0, 0).text() == "✓ ready"
     assert window.table.item(8, 0).text() == "unavailable"
     assert not window.missing.isEnabled()
     items = [window.table.item(row, 1) for row in (0, 8)]
     urls = window.table.mimeData(items).urls()
-    assert [u.toLocalFile() for u in urls] == [str(window.music / "00000000001.flac")]
+    assert [u.toLocalFile() for u in urls] == [str(window.music / "p" / "00000000001.flac")]
 
 
 def test_random_403_is_retried(window):
@@ -99,3 +99,37 @@ def test_missing_yt_dlp_is_reported(window, monkeypatch):
     window.activate(0)
     window.wait()
     assert window.table.item(0, 0).text() == "✗ failed"
+
+
+def test_genre_playlists_download_to_followed_without_archive(window):
+    window.extra_field.setText(" 2026 ")
+    window.open_genre("Deep House")
+    assert window.heading.text() == "Genre: Deep House 2026 …"
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    assert window.stack.currentWidget() is window.results
+    assert window.results.rowCount() == 25
+    assert window.results.item(0, 1).text() == "Curator"
+    assert [window.results.item(row, 2).text() for row in (0, 24)] == ["5", "?"]
+
+    window.open_genre_playlist(0)
+    window.wait(lambda: window.tracks)
+    assert window.stack.currentWidget() is window.table and window.back.isVisibleTo(window)
+    assert window.heading.text() == "Mix 0"
+    assert window.missing.text() == "Download missing (3)"
+    window.download_missing()
+    window.wait()
+    assert len(list(window.music.glob("Followed/Mix 0/*.flac"))) == 3
+    assert window.library.archived == set()
+    assert window.table.item(0, 0).text() == "✓ ready"
+
+    window.back_to_genre()
+    assert window.stack.currentWidget() is window.results and not window.back.isVisibleTo(window)
+
+
+def test_new_genre_replaces_the_running_one(window):
+    window.open_genre("Techno")
+    window.open_genre("House")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    assert window.heading.text() == "Genre: House (25 playlists)"
+    window.open_genre("   ")  # empty custom genre: nothing happens
+    assert window.heading.text() == "Genre: House (25 playlists)"
