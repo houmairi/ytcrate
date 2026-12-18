@@ -1,4 +1,4 @@
-"""The window: playlists on the left, tracks on the right, drag tracks to Mixxx."""
+"""The window: playlists and genres on the left, tracks on the right, drag tracks to Mixxx."""
 
 import shutil
 import sys
@@ -9,9 +9,9 @@ from pathlib import Path
 from PySide6.QtCore import QMimeData, QProcess, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QHeaderView, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QPushButton, QSplitter, QTableWidget,
-    QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QPushButton, QSplitter,
+    QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
 from . import yt
@@ -23,6 +23,7 @@ RETRY_PAUSE_MS = 1000
 BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
 STATUS, TITLE, CHANNEL, LENGTH = range(4)
+COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 
 
@@ -76,6 +77,10 @@ class Window(QMainWindow):
         self.running: dict[str, QProcess] = {}
         self.listing: QProcess | None = None
         self.playlists_process: QProcess | None = None
+        self.genre_playlists: list[yt.Playlist] = []
+        self.genre_heading = ""
+        self.genre_process: QProcess | None = None
+        self.count_processes: list[QProcess] = []
         self.paused = False  # between two bulk downloads
         self.temp = Path(tempfile.mkdtemp(prefix="ytcrate-"))
         self._build()
@@ -113,6 +118,43 @@ class Window(QMainWindow):
         self.sidebar.itemClicked.connect(self.open_playlist)
         self.sidebar.itemActivated.connect(self.open_playlist)
 
+        self.genres = QListWidget()
+        self.genres.addItems(yt.GENRES)
+        self.genres.itemClicked.connect(lambda item: self.open_genre(item.text()))
+        self.genres.itemActivated.connect(lambda item: self.open_genre(item.text()))
+        self.genre_field = QLineEdit(placeholderText="Other genre, then Enter")
+        self.genre_field.setClearButtonEnabled(True)
+        self.genre_field.returnPressed.connect(lambda: self.open_genre(self.genre_field.text()))
+        self.extra_field = QLineEdit(placeholderText="Extra words: 2026, melodic …")
+        self.extra_field.setClearButtonEnabled(True)
+        self.extra_field.setText(self.settings.value("genre_extra", "", type=str))
+        self.extra_field.textChanged.connect(lambda text: self.settings.setValue("genre_extra", text))
+        self.extra_field.returnPressed.connect(self._reopen_genre)
+
+        left = QWidget()
+        side = QVBoxLayout(left)
+        side.setContentsMargins(0, 6, 0, 0)
+        side.addWidget(QLabel("<b>My playlists</b>"))
+        side.addWidget(self.sidebar, 3)
+        side.addWidget(QLabel("<b>Genres</b>"))
+        side.addWidget(self.genres, 2)
+        side.addWidget(self.genre_field)
+        side.addWidget(self.extra_field)
+
+        self.results = QTableWidget(0, 3)
+        self.results.setHorizontalHeaderLabels(["Playlist", "Channel", "Tracks"])
+        self.results.verticalHeader().hide()
+        self.results.setShowGrid(False)
+        self.results.setAlternatingRowColors(True)
+        self.results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.results.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.results.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.results.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.results.setColumnWidth(1, 220)
+        self.results.setColumnWidth(2, 70)
+        self.results.clicked.connect(lambda index: self.open_genre_playlist(index.row()))
+        self.results.activated.connect(lambda index: self.open_genre_playlist(index.row()))
+
         self.table = TrackTable(self.file_of_row)
         self.table.doubleClicked.connect(lambda index: self.activate(index.row()))
         self.table.customContextMenuRequested.connect(self.context_menu)
@@ -121,18 +163,27 @@ class Window(QMainWindow):
         download.triggered.connect(self.download_selected)
         self.table.addAction(download)
 
-        self.heading = QLabel("Pick a playlist or search")
+        self.heading = QLabel("Pick a playlist or a genre, or search")
+        self.back = QPushButton("← Playlists")
+        self.back.clicked.connect(self.back_to_genre)
+        self.back.hide()
+        head = QHBoxLayout()
+        head.addWidget(self.back)
+        head.addWidget(self.heading, 1)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.table)
+        self.stack.addWidget(self.results)
         right = QWidget()
         layout = QVBoxLayout(right)
         layout.setContentsMargins(0, 6, 0, 0)
-        layout.addWidget(self.heading)
-        layout.addWidget(self.table)
+        layout.addLayout(head)
+        layout.addWidget(self.stack)
 
         splitter = QSplitter()
-        splitter.addWidget(self.sidebar)
+        splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([200, 800])
+        splitter.setSizes([220, 780])
         self.setCentralWidget(splitter)
         self.statusBar().showMessage(f"{len(self.library.files)} tracks from YouTube in {self.music}")
         self.missing.setEnabled(False)
@@ -180,29 +231,137 @@ class Window(QMainWindow):
 
     def open_playlist(self, item):
         playlist = item.data(Qt.ItemDataRole.UserRole)
+        self.genres.clearSelection()
         self._load_tracks(playlist.url, playlist.title, playlist.title)
 
     def run_search(self):
         text = self.search.text().strip()
         if text:
-            self.sidebar.clearSelection()
-            self.sidebar.setCurrentItem(None)
+            for side in (self.sidebar, self.genres):
+                side.clearSelection()
+                side.setCurrentItem(None)
             self._load_tracks(yt.search_url(text), f"Search: {text}", None)
 
-    def _load_tracks(self, url, heading, playlist):
+    # ---- genre browser ------------------------------------------------------
+
+    def open_genre(self, genre):
+        if not genre.strip():
+            return
+        query = yt.genre_query(genre, self.extra_field.text())
+        self.sidebar.clearSelection()
+        self._stop_genre()
+        self.genre_heading = f"Genre: {query}"
+        self.genre_playlists = []
+        self.show_playlists([])
+        self.heading.setText(f"{self.genre_heading} …")
+
+        def done(out):
+            self.genre_process = None
+            self.show_playlists(yt.parse_genre_playlists(out))
+            self.heading.setText(f"{self.genre_heading} ({len(self.genre_playlists)} playlists)")
+            self.load_counts()
+
+        def failed(message):
+            self.genre_process = None
+            self.heading.setText(f"{self.genre_heading}: {message}")
+
+        self.genre_process = self._run(yt.genre_args(query), done, failed)
+
+    def _reopen_genre(self):
+        """Enter in the extra words field: search the selected genre again."""
+        genre = self.genres.currentItem()
+        if self.genre_field.text().strip():
+            self.open_genre(self.genre_field.text())
+        elif genre is not None:
+            self.open_genre(genre.text())
+
+    def _stop_genre(self):
+        for process in [self.genre_process, *self.count_processes]:
+            _kill(process)
+        self.genre_process = None
+        self.count_processes = []
+
+    def show_playlists(self, playlists):
+        self.genre_playlists = playlists
+        self.back.hide()
+        self.stack.setCurrentWidget(self.results)
+        self.results.setRowCount(len(playlists))
+        for row, playlist in enumerate(playlists):
+            for column, text in enumerate((playlist.title, playlist.channel, "…")):
+                self.results.setItem(row, column, QTableWidgetItem(text))
+            self.results.item(row, 0).setToolTip(playlist.url)
+            self.results.item(row, 2).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._show_count(row)
+
+    def _show_count(self, row):
+        count = self.genre_playlists[row].count
+        self.results.item(row, 2).setText("…" if count is None else str(count))
+
+    def load_counts(self):
+        """Fill in the track counts, a few yt-dlp runs in parallel."""
+        playlists = self.genre_playlists
+        size = -(-len(playlists) // COUNT_PROCESSES)  # rounded up
+        for start in range(0, len(playlists), size or 1):
+            self._load_counts(playlists[start : start + size])
+
+    def _load_counts(self, playlists):
+        process = QProcess(self)
+        rows = {p.id: row for row, p in enumerate(self.genre_playlists)}
+
+        def read():
+            while process.canReadLine():
+                found = yt.parse_count(bytes(process.readLine()).decode("utf-8", "replace"))
+                if found and found[0] in rows:
+                    row = rows[found[0]]
+                    self.genre_playlists[row].count = found[1]
+                    self._show_count(row)
+
+        def finished(*_):
+            read()
+            if process in self.count_processes:
+                self.count_processes.remove(process)
+            for playlist in playlists:  # not found or failed
+                if playlist.count is None and playlist.id in rows:
+                    self.results.item(rows[playlist.id], 2).setText("?")
+            process.deleteLater()
+
+        process.readyReadStandardOutput.connect(read)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(
+            lambda e: e == QProcess.ProcessError.FailedToStart and finished()
+        )
+        self.count_processes.append(process)
+        process.start(yt.ytdlp(), yt.count_args(playlists))
+
+    def open_genre_playlist(self, row):
+        if row >= len(self.genre_playlists):
+            return
+        playlist = self.genre_playlists[row]
+        self._load_tracks(playlist.url, playlist.title, playlist.title, followed=True)
+
+    def back_to_genre(self):
+        if self.listing is not None:
+            _kill(self.listing)
+            self.listing = None
+        self.back.hide()
+        self.stack.setCurrentWidget(self.results)
+        self.heading.setText(f"{self.genre_heading} ({len(self.genre_playlists)} playlists)")
+
+    # ---- tracks -----------------------------------------------------------
+
+    def _load_tracks(self, url, heading, playlist, followed=False):
         # Only the newest request may fill the table
         if self.listing is not None:
-            self.listing.finished.disconnect()
-            self.listing.kill()
-            self.listing.deleteLater()
+            _kill(self.listing)
             self.listing = None
         self.heading.setText(f"{heading} …")
+        self.back.setVisible(followed and bool(self.genre_playlists))
         self.show_tracks([])
 
         def done(out):
             self.listing = None
             self.heading.setText(heading)
-            self.show_tracks(yt.parse_tracks(out, playlist))
+            self.show_tracks(yt.parse_tracks(out, playlist, followed))
 
         def failed(message):
             self.listing = None
@@ -213,6 +372,7 @@ class Window(QMainWindow):
     # ---- table -----------------------------------------------------------
 
     def show_tracks(self, tracks):
+        self.stack.setCurrentWidget(self.table)
         self.tracks = tracks
         self.table.setRowCount(len(tracks))
         for row, track in enumerate(tracks):
@@ -274,7 +434,7 @@ class Window(QMainWindow):
             t for t in self.tracks
             if t.available and not self.library.path(t.id) and not self.is_busy(t)
             # In the archive without a file: deleted on purpose, only on request
-            and t.id not in self.library.archived
+            and not (yt.uses_archive(t) and t.id in self.library.archived)
         ]
 
     def activate(self, row):
@@ -338,7 +498,7 @@ class Window(QMainWindow):
             if path and Path(path).exists():
                 self.state.pop(track.id, None)
                 self.library.files[track.id] = path
-                if track.playlist is not None:
+                if yt.uses_archive(track):
                     self.library.archived.add(track.id)
                 self.statusBar().showMessage(f"Ready: {Path(path).name}")
             elif attempt < ATTEMPTS and yt.worth_retrying(error):
@@ -367,7 +527,10 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         self.queue.clear()
-        processes = [*self.running.values(), self.listing, self.playlists_process]
+        processes = [
+            *self.running.values(), self.listing, self.playlists_process,
+            self.genre_process, *self.count_processes,
+        ]
         self.running.clear()
         for process in processes:
             try:
@@ -379,6 +542,18 @@ class Window(QMainWindow):
                 pass
         shutil.rmtree(self.temp, ignore_errors=True)
         super().closeEvent(event)
+
+
+def _kill(process):
+    """Stop a list request whose answer is no longer wanted."""
+    if process is None:
+        return
+    try:
+        process.finished.disconnect()
+        process.kill()
+        process.deleteLater()
+    except RuntimeError:  # already deleted by Qt
+        pass
 
 
 def main():

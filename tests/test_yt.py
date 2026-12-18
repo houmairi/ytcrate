@@ -48,3 +48,58 @@ def test_parse_lines_and_errors():
     assert yt.parse_line("[info] something") is None
     assert yt.error_text("WARNING: x\nERROR: [youtube] gone\n") == "[youtube] gone"
     assert yt.error_text("") == "yt-dlp failed"
+
+
+def test_genre_search_only_returns_playlists():
+    query = yt.genre_query("Drum & Bass", "  old school  2026 ")
+    assert query == "Drum & Bass old school 2026"
+    url = yt.genre_url(query)
+    assert url == (
+        "https://www.youtube.com/results?search_query=Drum+%26+Bass+old+school+2026&sp=EgIQAw%3D%3D"
+    )
+    args = yt.genre_args(query)
+    assert "--flat-playlist" in args and "-J" in args
+    assert args[args.index("-I") + 1] == f":{yt.GENRE_RESULTS}" and yt.GENRE_RESULTS >= 20
+    assert args[-2:] == ["--", url]
+
+
+def test_parse_genre_playlists():
+    def entry(pid, **more):
+        return {"_type": "url", "ie_key": "YoutubeTab", "id": pid,
+                "url": f"https://www.youtube.com/playlist?list={pid}", **more}
+
+    entries = [
+        entry("PLSr_oFUba1jvgGaKhqcnEajazLQy-qydV", title="Deep House 2027", channel="Selected."),
+        None,
+        entry("PLSr_oFUba1jvgGaKhqcnEajazLQy-qydV", title="the same again"),
+        entry("RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs", title="a mix"),
+        {"_type": "url", "id": "VXGynIEVjfo", "url": "https://www.youtube.com/watch?v=VXGynIEVjfo"},
+        entry("PLWWCszdKnzA4Pwmo26Z0f7xaSeqHawOOM", uploader="Sibulele Mancayi"),
+    ]
+    first, second = yt.parse_genre_playlists(json.dumps({"entries": entries}))
+    assert (first.title, first.channel, first.count, first.followed) == ("Deep House 2027", "Selected.", None, True)
+    assert first.id == "PLSr_oFUba1jvgGaKhqcnEajazLQy-qydV"
+    assert (second.title, second.channel) == ("PLWWCszdKnzA4Pwmo26Z0f7xaSeqHawOOM", "Sibulele Mancayi")
+    assert yt.parse_genre_playlists('{"entries": null}') == []
+
+
+def test_playlist_counts():
+    playlists = [yt.Playlist("a", "https://www.youtube.com/playlist?list=PLa"),
+                 yt.Playlist("b", "https://www.youtube.com/playlist?list=PLb")]
+    args = yt.count_args(playlists)
+    assert args[args.index("-I") + 1] == "0" and "--ignore-errors" in args
+    assert args[args.index("-O") + 1] == "playlist:ytcrate-count %(id)s %(playlist_count)s"
+    assert args[-3:] == ["--", playlists[0].url, playlists[1].url]
+    assert yt.parse_count("ytcrate-count PLSr_oFUba1jvgGaKhqcnEajazLQy-qydV 168\n") == (
+        "PLSr_oFUba1jvgGaKhqcnEajazLQy-qydV", 168)
+    assert yt.parse_count("ytcrate-count PLa NA") is None
+    assert yt.parse_count("WARNING: something") is None
+
+
+def test_followed_playlist_goes_to_followed_folder_without_archive():
+    track = yt.Track("VXGynIEVjfo", "Love", playlist="Deep House: 2027", index=3, followed=True)
+    args = yt.download_args(track, M, T, archived=False)
+    assert args[args.index("-o") + 1] == "Followed/Deep House： 2027/003 - %(title)s.%(ext)s"
+    assert "--download-archive" not in args
+    (parsed,) = yt.parse_tracks(json.dumps({"entries": [{"id": "VXGynIEVjfo"}]}), "p", followed=True)
+    assert parsed.followed and not yt.uses_archive(parsed)
