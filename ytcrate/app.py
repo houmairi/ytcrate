@@ -13,9 +13,9 @@ from PySide6.QtCore import (
     QByteArray, QItemSelectionModel, QMimeData, QProcess, QProcessEnvironment, QSettings, QSize,
     Qt, QTimer, QUrl,
 )
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
@@ -36,6 +36,12 @@ GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
+NO_CHANNEL = "Set your channel to see your playlists here"
+COOKIES_TIP = (
+    "yt-dlp reads YouTube's sign-in from this browser: needed for private playlists or when"
+    " YouTube asks to sign in. Chrome (and Edge, Brave …) on Windows may refuse it"
+    " (app-bound encryption); Firefox works there."
+)
 
 
 def dragged_tracks(data: QMimeData) -> list[yt.Track]:
@@ -138,6 +144,55 @@ class CrateList(QListWidget):
         QTimer.singleShot(0, lambda: self.dropped(item, tracks))
 
 
+class ChannelDialog(QDialog):
+    """Asks for the own YouTube channel; first=True offers "Skip" (= no channel)."""
+
+    def __init__(self, parent, current: str = "", first: bool = False):
+        super().__init__(parent)
+        self.setWindowTitle("My YouTube channel")
+        self.url: str | None = None  # the normalised answer once accepted ("" = none)
+        intro = (
+            "Your YouTube channel: its playlists show under \"My playlists\".\n"
+            "Type its @handle (e.g. @Roktoru) or paste a link to it."
+        )
+        if first:
+            intro += "\nSkip it to use ytcrate without one; Options changes it later."
+        else:
+            intro += "\nLeave it empty for none."
+        self.field = QLineEdit(yt.channel_name(current), placeholderText="@handle or channel link")
+        self.field.setClearButtonEnabled(True)
+        self.field.setMinimumWidth(360)
+        self.error = QLabel()
+        self.error.setStyleSheet(f"color: {RED.name()}")
+        self.error.hide()
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        self.buttons.accepted.connect(self.accept)
+        if first:
+            skip = self.buttons.addButton("Skip", QDialogButtonBox.ButtonRole.RejectRole)
+            skip.clicked.connect(self.skip)
+        else:
+            self.buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+            self.buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(intro))
+        layout.addWidget(self.field)
+        layout.addWidget(self.error)
+        layout.addWidget(self.buttons)
+
+    def accept(self):
+        url = yt.channel_url(self.field.text())
+        if url is None:
+            self.error.setText("Not a channel: type @handle or paste a youtube.com/@… link")
+            self.error.show()
+            return
+        self.url = url
+        super().accept()
+
+    def skip(self):
+        self.url = ""
+        super().accept()
+
+
 class Window(QMainWindow):
     def __init__(self, music: Path, settings: QSettings, mixxx_db: Path | None = None):
         super().__init__()
@@ -198,10 +253,21 @@ class Window(QMainWindow):
         bar.addWidget(self.missing)
         menu_button = QPushButton("Options")
         menu = QMenu(menu_button)
-        self.cookies = QAction("Use Firefox cookies (if YouTube asks to sign in)", menu, checkable=True)
-        self.cookies.setChecked(self.settings.value("cookies", False, type=bool))
-        self.cookies.toggled.connect(lambda on: self.settings.setValue("cookies", on))
-        menu.addAction(self.cookies)
+        menu.setToolTipsVisible(True)
+        self.channel_action = menu.addAction("My YouTube channel…", lambda: self.ask_channel())
+        self.cookie_menu = menu.addMenu("Use cookies from")
+        self.cookie_menu.setToolTipsVisible(True)
+        self.cookie_menu.menuAction().setToolTip(COOKIES_TIP)
+        self.cookie_actions = QActionGroup(self.cookie_menu)
+        chosen = self.cookie_browser
+        for browser, name in [("", "None"), *yt.COOKIE_BROWSERS.items()]:
+            action = self.cookie_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(browser == chosen)
+            action.setData(browser)
+            action.setToolTip(COOKIES_TIP)
+            self.cookie_actions.addAction(action)
+        self.cookie_actions.triggered.connect(lambda action: self.set_cookie_browser(action.data()))
         menu.addAction("Reload playlists and music folder", self.reload)
         menu.addAction("Cancel waiting downloads and analyses", self.cancel_waiting)
         menu.addSeparator()
@@ -217,6 +283,8 @@ class Window(QMainWindow):
         self.sidebar = QListWidget()
         self.sidebar.itemClicked.connect(self.open_playlist)
         self.sidebar.itemActivated.connect(self.open_playlist)
+        self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.sidebar.addAction(QAction("My YouTube channel…", self.sidebar, triggered=lambda: self.ask_channel()))
 
         self.followed = QListWidget()
         self.followed.itemClicked.connect(self.open_followed)
@@ -428,8 +496,68 @@ class Window(QMainWindow):
         process.start(yt.ytdlp(), args)
         return process
 
+    # ---- settings --------------------------------------------------------
+
+    @property
+    def channel(self) -> str:
+        """The playlists page of the own channel; "" = none (no request for own playlists)."""
+        return self.settings.value("channel", "", type=str) or ""
+
+    def channel_asked(self) -> bool:
+        """False until the channel was set or skipped once (main() asks at the first start)."""
+        return self.settings.contains("channel")
+
+    def set_channel(self, text: str) -> bool:
+        """@handle, channel link or playlists link; "" = none. False if it is not a channel."""
+        url = yt.channel_url(text)
+        if url is None:
+            return False
+        changed = url != self.channel or not self.channel_asked()
+        self.settings.setValue("channel", url)
+        self.settings.sync()
+        if changed:  # files of the old channel's playlists stay where they are
+            self.load_playlists()
+            self.statusBar().showMessage(
+                f"My playlists: {yt.channel_name(url)}" if url else "No own channel: My playlists stays empty"
+            )
+        return True
+
+    def ask_channel(self, first: bool = False):
+        dialog = ChannelDialog(self, self.channel, first)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if accepted and dialog.url is not None:
+            self.set_channel(dialog.url)
+        elif first:  # closed: asked once all the same, like Skip
+            self.set_channel("")
+
+    @property
+    def cookie_browser(self) -> str:
+        """The browser yt-dlp takes YouTube's cookies from, "" = none."""
+        if not self.settings.contains("cookie_browser"):  # before: a "Use Firefox cookies" switch
+            return "firefox" if self.settings.value("cookies", False, type=bool) else ""
+        browser = self.settings.value("cookie_browser", "", type=str) or ""
+        return browser if browser in yt.COOKIE_BROWSERS else ""
+
+    def set_cookie_browser(self, browser: str):
+        browser = browser if browser in yt.COOKIE_BROWSERS else ""
+        self.settings.setValue("cookie_browser", browser)
+        self.settings.remove("cookies")
+        for action in self.cookie_actions.actions():
+            action.setChecked(action.data() == browser)
+        name = yt.COOKIE_BROWSERS.get(browser)
+        self.statusBar().showMessage(f"Cookies from {name}" if name else "No cookies")
+
     def load_playlists(self):
         _kill(self.playlists_process)  # a reload while the last list is still coming
+        self.playlists_process = None
+        if not self.channel:
+            self.sidebar.clear()
+            hint = QListWidgetItem(NO_CHANNEL)
+            hint.setFlags(Qt.ItemFlag.ItemIsEnabled)  # not selectable; a click asks for it
+            hint.setForeground(GREY)
+            hint.setToolTip("Options → My YouTube channel…")
+            self.sidebar.addItem(hint)
+            return
 
         def done(out):
             self.playlists_process = None
@@ -440,7 +568,7 @@ class Window(QMainWindow):
                 self.sidebar.addItem(item)
 
         self.playlists_process = self._run(
-            yt.list_args(yt.CHANNEL), done,
+            yt.list_args(self.channel, self.cookie_browser), done,
             lambda e: self.statusBar().showMessage(f"Could not load playlists: {e}"),
         )
 
@@ -465,6 +593,9 @@ class Window(QMainWindow):
 
     def open_playlist(self, item):
         playlist = item.data(Qt.ItemDataRole.UserRole)
+        if playlist is None:  # the "Set your channel" line
+            self.ask_channel()
+            return
         self._select_only(self.sidebar)
         self._load_tracks(playlist.url, playlist.title, playlist)
 
@@ -493,7 +624,7 @@ class Window(QMainWindow):
         wanted = yt.Playlist("", url).id
         for row in range(self.sidebar.count()):
             playlist = self.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
-            if playlist.id == wanted:
+            if playlist is not None and playlist.id == wanted:
                 return playlist
         return None
 
@@ -870,7 +1001,7 @@ class Window(QMainWindow):
             self.genre_process = None
             self.heading.setText(f"{self.genre_heading}: {message}")
 
-        self.genre_process = self._run(yt.genre_args(query), done, failed)
+        self.genre_process = self._run(yt.genre_args(query, self.cookie_browser), done, failed)
 
     def _reopen_genre(self):
         """Enter in the extra words field: search the selected genre again."""
@@ -939,7 +1070,7 @@ class Window(QMainWindow):
             lambda e: e == QProcess.ProcessError.FailedToStart and finished()
         )
         self.count_processes.append(process)
-        process.start(yt.ytdlp(), yt.count_args(playlists))
+        process.start(yt.ytdlp(), yt.count_args(playlists, self.cookie_browser))
 
     def open_genre_playlist(self, row):
         if row >= len(self.genre_playlists):
@@ -987,7 +1118,7 @@ class Window(QMainWindow):
             self.listing = None
             self.heading.setText(f"{heading}: {message}")
 
-        self.listing = self._run(yt.list_args(url), done, failed)
+        self.listing = self._run(yt.list_args(url, self.cookie_browser), done, failed)
 
     def _stop_listing(self):
         """Only the newest request may fill the table."""
@@ -1043,7 +1174,7 @@ class Window(QMainWindow):
                 order.append(track.id)
                 holder = []
                 process = self._run(
-                    yt.radio_args(track.id),
+                    yt.radio_args(track.id, self.cookie_browser),
                     lambda out, h=holder, vid=track.id: extra_done(h[0], vid, out),
                     lambda _, h=holder, vid=track.id: extra_done(h[0], vid),
                 )
@@ -1054,7 +1185,7 @@ class Window(QMainWindow):
             self.listing = None
             self.heading.setText(f"{heading}: {message}")
 
-        self.listing = self._run(yt.radio_args(seed.id), first, failed)
+        self.listing = self._run(yt.radio_args(seed.id, self.cookie_browser), first, failed)
 
     def file_seed(self, text) -> yt.Track | None:
         """A track for a FLAC file (path or file:// link) that has its YouTube id in "purl"."""
@@ -1411,7 +1542,7 @@ class Window(QMainWindow):
             lambda e: e == QProcess.ProcessError.FailedToStart and finished()
         )
         archived = track.id in self.library.archived
-        args = yt.download_args(track, self.music, self.temp, archived, self.cookies.isChecked())
+        args = yt.download_args(track, self.music, self.temp, archived, self.cookie_browser)
         process.start(yt.ytdlp(), args)
 
     def _retry(self, track, attempt):
@@ -1470,7 +1601,7 @@ class Window(QMainWindow):
 
         process.finished.connect(finished)
         process.setWorkingDirectory(str(update.ROOT))
-        source = [path] if path else [yt.ytdlp(), *yt.audio_args(track, self.cookies.isChecked())]
+        source = [path] if path else [yt.ytdlp(), *yt.audio_args(track, self.cookie_browser)]
         process.start(sys.executable, ["-m", "ytcrate.analyse", *source])
 
     def closeEvent(self, event):
@@ -1546,6 +1677,8 @@ def main():
     app.setDesktopFileName("ytcrate")
     window = Window(music, QSettings("ytcrate", "ytcrate"))
     window.show()
+    if not window.channel_asked():  # once: an own channel, or skip it
+        QTimer.singleShot(0, lambda: window.ask_channel(first=True))
     window.start_updates()
     code = app.exec()
     if window.restart:

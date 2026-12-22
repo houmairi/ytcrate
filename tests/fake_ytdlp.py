@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Stands in for yt-dlp: fails with the messages in $FAKE_ERRORS first, then works.
 
-Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder"."""
+Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A channel's
+playlists page (…/@handle/playlists) lists 2 playlists "<handle> 1", "<handle> 2".
+With $FAKE_LOG set, each call appends its arguments to that file as a JSON line."""
 import hashlib
 import json
 import os
@@ -10,6 +12,9 @@ from pathlib import Path
 
 args = sys.argv[1:]
 urls = args[args.index("--") + 1 :]
+if os.environ.get("FAKE_LOG"):
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(json.dumps(args) + "\n")
 if "-O" in args:  # playlist track counts; "PLbroken…" fails
     for url in urls:
         pid = url.split("list=")[1]
@@ -25,6 +30,13 @@ if "-J" in args:
             {"_type": "url", "id": pid, "url": f"https://www.youtube.com/playlist?list={pid}",
              "title": f"Mix {n}", "channel": "Curator"}
             for n, pid in enumerate([f"PL{n:03d}" for n in range(24)] + ["PLbroken"])
+        ]
+    elif urls[0].endswith("/playlists"):  # a channel's own playlists
+        handle = urls[0].split("/")[-2]
+        entries = [
+            {"_type": "url", "id": f"PL{handle}{n}", "url": f"https://www.youtube.com/playlist?list=PL{handle}{n}",
+             "title": f"{handle} {n}"}
+            for n in (1, 2)
         ]
     elif urls[0].startswith("ytsearch"):  # a search: 5 videos
         entries = [{"id": f"search{n:05d}", "title": f"Found {n}", "channel": "Finder"} for n in range(5)]

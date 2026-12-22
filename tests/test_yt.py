@@ -179,3 +179,42 @@ def test_mix_radio_fills_up_when_one_artist_is_all_there_is():
     assert "aaaaa000030" in ids  # the other artist is not pushed out by the filling
     assert yt.mix_radio(seed, [_mix("aaaaa", lambda i: "Fred", 3)]) != []
     assert yt.mix_radio(seed, []) == []
+
+
+def test_channel_links_are_normalised():
+    playlists = "https://www.youtube.com/@Someone/playlists"
+    for text in [
+        "@Someone", " Someone ", "https://www.youtube.com/@Someone", "youtube.com/@Someone/",
+        "https://www.youtube.com/@Someone/playlists", "http://m.youtube.com/@Someone/videos?view=0",
+        "https://music.youtube.com/@Someone#top", "https://www.youtube.com/%40Someone/playlists",
+    ]:
+        assert yt.channel_url(text) == playlists, text
+    assert yt.channel_url("@café.dj-1") == "https://www.youtube.com/@café.dj-1/playlists"
+    assert yt.channel_url("https://www.youtube.com/channel/UCabc_-9") == (
+        "https://www.youtube.com/channel/UCabc_-9/playlists"
+    )
+    assert yt.channel_url("") == yt.channel_url("  ") == ""  # none
+    for text in [
+        "two words", "https://www.youtube.com/watch?v=VXGynIEVjfo",
+        "https://www.youtube.com/playlist?list=PLx", "https://example.com/@Someone", "@",
+    ]:
+        assert yt.channel_url(text) is None, text
+    assert yt.channel_name(playlists) == "@Someone"
+    assert yt.channel_name("") == ""
+
+
+def test_cookie_browser_goes_into_every_command():
+    track = yt.Track("VXGynIEVjfo", "Love", playlist="p", index=1)
+    playlist = yt.Playlist("p", "https://www.youtube.com/playlist?list=PLx")
+    commands = [
+        yt.download_args(track, M, T, archived=False, cookies="brave"),
+        yt.audio_args(track, "brave"),
+        yt.list_args(playlist.url, "brave"),
+        yt.genre_args("House", "brave"),
+        yt.radio_args(track.id, "brave"),
+        yt.count_args([playlist], "brave"),
+    ]
+    for args in commands:
+        assert args[args.index("--cookies-from-browser") + 1] == "brave"
+        assert args.index("--cookies-from-browser") < args.index("--")
+    assert "--cookies-from-browser" not in yt.audio_args(track) + yt.list_args(playlist.url)
