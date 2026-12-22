@@ -816,3 +816,86 @@ def test_mixes_in_a_crate_move_past_hidden_rows(window):
     window.table.selectRow(0)
     window.remove_from_crate()  # the seed itself: the filter stays on its values
     assert window.mix_seed is rows[0] and shown(window) == [0, 1]
+
+
+def test_ytdlp_setup_dialog(window, tmp_path, monkeypatch):
+    from test_ytdlp_fetch import release
+
+    from ytcrate import ytdlp_fetch
+
+    monkeypatch.setattr(yt, "_found", False)
+    monkeypatch.setattr(yt, "system_ytdlp", lambda: None)
+    folder = tmp_path / "data" / "bin"
+    monkeypatch.setattr(yt, "own_folder", folder)
+    name = ytdlp_fetch.asset()
+    qt = QApplication.instance()
+
+    def run(dialog):
+        dialog.start()
+        window.wait(lambda: dialog.process is None)
+        return dialog
+
+    # a broken release: a clear error, the manual way, and "Try again"
+    monkeypatch.setattr(app_module.YtdlpDialog, "releases", release(tmp_path / "bad", listed=b"x", name=name))
+    dialog = run(app_module.YtdlpDialog(window, folder))
+    assert "github.com/yt-dlp/yt-dlp" in dialog.text.text() and name in dialog.text.text()
+    assert dialog.result() != app_module.QDialog.DialogCode.Accepted
+    assert dialog.error.isVisibleTo(dialog)
+    assert "Checksum" in dialog.error.text() and ytdlp_fetch.INSTALL_HELP in dialog.error.text()
+    assert dialog.download.text() == "Try again" and dialog.download.isEnabled()
+    assert yt.ytdlp_info() is None
+    # a good one: installed, checked, and used from now on
+    monkeypatch.setattr(app_module.YtdlpDialog, "releases", release(tmp_path / "good", name=name))
+    dialog = run(dialog)
+    assert dialog.result() == app_module.QDialog.DialogCode.Accepted
+    assert dialog.bar.value() == 100
+    assert yt.ytdlp_info().path == str(folder / ytdlp_fetch.binary_name())
+    qt.processEvents()
+
+
+def test_first_start_offers_ytdlp_only_when_missing(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(app_module.YtdlpDialog, "exec", lambda dialog: shown.append(dialog) or 0)
+    monkeypatch.setattr(window, "ask_channel", lambda first=False: None)
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: None)
+    window.first_start()
+    assert len(shown) == 1
+    assert window.statusBar().currentMessage() == app_module.NO_YTDLP
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: yt.Ytdlp("/usr/bin/yt-dlp", "2026.12.12"))
+    monkeypatch.setattr(yt, "js_runtime", lambda: None)
+    window.first_start()
+    assert len(shown) == 1
+    assert window.statusBar().currentMessage() == app_module.NO_JS_RUNTIME
+
+
+def test_legal_notice_once(tmp_path, monkeypatch):
+    QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    clicked = []
+
+    class Box(app_module.QMessageBox):
+        def exec(self):
+            assert self.text() == app_module.LEGAL
+            button = next(b for b in self.buttons() if b.text() == clicked[-1])
+            button.click()
+
+    monkeypatch.setattr(app_module, "QMessageBox", Box)
+    clicked.append("Quit")
+    assert not app_module.legal_notice(settings)
+    clicked.append("I understand")
+    assert app_module.legal_notice(settings)
+    clicked.append("never asked again")
+    assert app_module.legal_notice(settings)
+
+
+def test_about_box(window, monkeypatch):
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: yt.Ytdlp("/x/bin/yt-dlp", "2026.12.12", own=True))
+    monkeypatch.setattr(yt, "js_runtime", lambda: "node")
+    text = window.about_text()
+    for part in ("crate and library manager", "yt-dlp 2026.12.12, set up by ytcrate", "GEMA",
+                 "no telemetry", "version 3 or later", "node"):
+        assert part in text
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: None)
+    monkeypatch.setattr(yt, "js_runtime", lambda: None)
+    text = window.about_text()
+    assert "Set up yt-dlp" in text and "Deno" in text
