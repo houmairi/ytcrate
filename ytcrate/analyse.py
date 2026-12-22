@@ -19,7 +19,7 @@ import sys
 
 import numpy as np
 
-from .system import no_window
+from .system import no_window, utf8_output
 
 RATE = 48000  # YouTube's Opus audio; Mixxx analyses at the rate of the file
 KEYS = "C Db D Eb E F F# G Ab A Bb B Cm C#m Dm Ebm Em Fm F#m Gm G#m Am Bbm Bm".split()
@@ -308,6 +308,7 @@ def find_key(x: np.ndarray, rate: int = RATE) -> str:
 
 
 def main(argv: list[str]):
+    utf8_output()
     audio = decode(argv)
     print(json.dumps({"bpm": find_bpm(audio), "key": find_key(audio)}), flush=True)
 

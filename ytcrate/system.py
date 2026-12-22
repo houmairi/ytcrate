@@ -98,6 +98,13 @@ def mixxx_paths(path: str) -> list[str]:
     return list(dict.fromkeys([mixxx_path(path), path, mixxx_path(real), real]))
 
 
+def utf8_output():
+    """A helper's output is read as UTF-8; on Windows a pipe would get the ANSI code page."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+
 def no_window() -> dict:
     """subprocess options: on Windows no console window pops up for a helper program."""
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}

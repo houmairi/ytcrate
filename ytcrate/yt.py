@@ -242,6 +242,8 @@ def _base(cookies: str = "") -> list[str]:
         args += ["--js-runtimes", "node"]
     if cookies:
         args += ["--cookies-from-browser", cookies]
+    if WINDOWS:  # it would write file names in the ANSI code page; ytcrate reads UTF-8
+        args += ["--encoding", "utf-8"]
     return args
 
 

@@ -16,7 +16,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from .system import ssl_context
+from .system import ssl_context, utf8_output
 
 PROJECT = "https://github.com/yt-dlp/yt-dlp"
 RELEASES = f"{PROJECT}/releases/latest/download/"
@@ -170,6 +170,7 @@ def base_of(url: str) -> str:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    utf8_output()
     if not argv:
         print("usage: python3 -m ytcrate.ytdlp_fetch FOLDER [RELEASES-URL]", file=sys.stderr)
         return 2
