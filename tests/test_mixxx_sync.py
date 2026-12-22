@@ -8,6 +8,7 @@ from test_library import flac
 from ytcrate import crates, mixxx_sync, yt
 from ytcrate.library import audio_info
 from ytcrate.mixxx_sync import Entry, Running, sync
+from ytcrate.system import mixxx_path
 
 # The tables ytcrate writes, as Mixxx 2.5 (schema 39) has them
 SCHEMA = """
@@ -100,8 +101,8 @@ def test_crate_becomes_mixxx_crate_and_playlist_in_order(mixxx, tmp_path):
     assert crate(db, "ytcrate: Friday") == ["Known", "New"]
     assert theirs(db) == before  # Mixxx's own crates and playlists untouched
     # the file Mixxx had not scanned: its rows, Mixxx reads the tags again (header_parsed 0)
-    assert query(db, "SELECT filename, directory, fs_deleted FROM track_locations WHERE location = ?", new) == [
-        ("new.flac", str(tmp_path / "music" / "YouTube"), 0)]
+    assert query(db, "SELECT filename, directory, fs_deleted FROM track_locations WHERE location = ?",
+                 mixxx_path(new)) == [("new.flac", mixxx_path(str(tmp_path / "music" / "YouTube")), 0)]
     assert query(db, "SELECT artist, genre, duration, samplerate, channels, filetype, header_parsed,"
                  " mixxx_deleted FROM library WHERE title = 'New'") == [("Band", "House", 3.0, 48000, 2, "flac", 0, 0)]
     assert query(db, "SELECT position FROM Playlists WHERE name = 'ytcrate: Friday'") == [(3,)]

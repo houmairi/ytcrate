@@ -92,6 +92,12 @@ def mixxx_path(path: str) -> str:
     return path.replace("\\", "/") if WINDOWS else path
 
 
+def mixxx_paths(path: str) -> list[str]:
+    """The forms a file may have in Mixxx's library: Mixxx's own, as given, behind symlinks."""
+    real = os.path.realpath(path)
+    return list(dict.fromkeys([mixxx_path(path), path, mixxx_path(real), real]))
+
+
 def no_window() -> dict:
     """subprocess options: on Windows no console window pops up for a helper program."""
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}

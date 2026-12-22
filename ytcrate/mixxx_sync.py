@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .crates import Entry, entries  # noqa: F401 (entries: part of this module's API)
 from .library import audio_info, read_tags, real_genre
-from .system import mixxx_path, process_running
+from .system import mixxx_path, mixxx_paths, process_running
 
 PREFIX = "ytcrate: "
 BACKUP_FOLDER = "ytcrate-backups"  # next to mixxxdb.sqlite
@@ -188,7 +188,7 @@ class _Plan:
             known[location] = (track, genre or "")
         for path, genre in self.genres.items():
             genre = real_genre(genre)
-            found = known.get(mixxx_path(path)) or known.get(mixxx_path(os.path.realpath(path)))
+            found = next((known[p] for p in mixxx_paths(path) if p in known), None)
             if not genre or found is None:
                 continue
             track, current = found
@@ -198,7 +198,7 @@ class _Plan:
 
     def _find(self, path):
         self.tracks[path] = None
-        candidates = dict.fromkeys(map(mixxx_path, [path, os.path.realpath(path)]))
+        candidates = mixxx_paths(path)
         for candidate in candidates:
             row = self.db.execute(
                 "SELECT id, fs_deleted FROM track_locations WHERE location = ?", (candidate,)

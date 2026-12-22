@@ -72,7 +72,10 @@ class Crate:
                 paths[track.id] = path
                 name = f"{track.channel} - {track.title}" if track.channel else track.title
                 lines.append(f"{EXTINF}{track.duration or -1},{name}")
-                lines.append(Path(os.path.relpath(path, folder)).as_posix())
+                try:
+                    lines.append(Path(os.path.relpath(path, folder)).as_posix())
+                except ValueError:  # Windows: on another drive than the crate
+                    lines.append(Path(path).as_posix())
         lines += self.foreign
         folder.mkdir(parents=True, exist_ok=True)
         temp = self.file.with_name(f".{self.file.name}.tmp")

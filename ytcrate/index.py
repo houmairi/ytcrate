@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from .system import mixxx_db, mixxx_path
+from .system import mixxx_db, mixxx_paths
 
 INDEX_NAME = "ytcrate.sqlite"  # in the music folder
 MIXXX_DB = mixxx_db()
@@ -63,7 +63,7 @@ class Mixxx:
     def get(self, path: str | None) -> tuple[float | None, str] | None:
         if not path:
             return None
-        return self.tracks.get(mixxx_path(path)) or self.tracks.get(mixxx_path(os.path.realpath(path)))
+        return next((self.tracks[p] for p in mixxx_paths(path) if p in self.tracks), None)
 
 
 class TrackIndex:

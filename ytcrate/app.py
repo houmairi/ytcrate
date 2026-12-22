@@ -2040,7 +2040,10 @@ class Window(QMainWindow):
             try:
                 if process is not None and process.state() != QProcess.ProcessState.NotRunning:
                     process.finished.disconnect()
-                    process.terminate()
+                    if system.WINDOWS:  # terminate() asks a window to close: yt-dlp has none
+                        process.kill()
+                    else:
+                        process.terminate()
                     process.waitForFinished(2000)
             except RuntimeError:  # already deleted by Qt
                 pass
