@@ -293,3 +293,22 @@ def test_ytdlp_version_runs_it(tmp_path):
     assert yt.ytdlp_version(str(tmp_path / "missing")) is None
     script.write_text("#!/bin/sh\nexit 3\n")
     assert yt.ytdlp_version(str(script)) is None
+
+
+def test_download_formats():
+    track = yt.Track("VXGynIEVjfo", "Love")
+    m4a = yt.download_args(track, M, T, archived=False)
+    assert m4a == yt.download_args(track, M, T, archived=False, audio_format="m4a")
+    assert m4a == yt.download_args(track, M, T, archived=False, audio_format="wav")  # unknown: default
+    # YouTube's AAC stream as it is (copied), or the best one converted to AAC 256 kbps
+    assert m4a[m4a.index("-f") + 1] == "ba[ext=m4a]/ba"
+    assert m4a[m4a.index("--audio-format") + 1] == "m4a" and m4a[m4a.index("--audio-quality") + 1] == "256K"
+    for kind in yt.FORMATS:
+        args = yt.download_args(track, M, T, archived=False, audio_format=kind)
+        assert {"--embed-metadata", "-x" if kind != "aiff" else "--recode-video", kind} <= set(args)
+        assert ("--embed-thumbnail" in args) == (kind != "aiff")  # yt-dlp fails on AIFF covers
+        assert args[args.index("-o") + 1].endswith(".%(ext)s")
+    mp3 = yt.download_args(track, M, T, archived=False, audio_format="mp3")
+    assert mp3[mp3.index("--audio-quality") + 1] == "320K"
+    aiff = yt.download_args(track, M, T, archived=False, audio_format="aiff")
+    assert aiff[aiff.index("--postprocessor-args") + 1] == "Metadata+ffmpeg_o:-write_id3v2 1"

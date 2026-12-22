@@ -36,6 +36,45 @@ RADIO_FETCH = 40  # entries read per mix
 RADIO_EXTRA_SEEDS = 2
 RADIO_PER_CHANNEL = 4
 
+# File formats of new downloads (Options → "File format"): label, menu tip, yt-dlp args.
+# --embed-metadata puts the video's link into "purl" (and the comment in M4A), which
+# is how a file is recognised later
+FORMATS = {
+    "m4a": (
+        "M4A (AAC)",
+        "YouTube's AAC stream as it is, no re-encoding (without one: AAC 256 kbps). "
+        "Plays in Rekordbox, Serato, Traktor, Mixxx, Engine DJ and on CDJs",
+        ["-f", "ba[ext=m4a]/ba", "-x", "--audio-format", "m4a", "--audio-quality", "256K",
+         "--embed-thumbnail"],
+    ),
+    "opus": (
+        "Opus (original)",
+        "YouTube's best stream as it is, no re-encoding. Plays in Mixxx, not in Rekordbox or on CDJs",
+        ["-f", "ba[acodec=opus]/ba", "-x", "--audio-format", "opus", "--embed-thumbnail"],
+    ),
+    "mp3": (
+        "MP3 320",
+        "Re-encoded to MP3 320 kbps: a second lossy step. Plays everywhere",
+        ["-f", "ba", "-x", "--audio-format", "mp3", "--audio-quality", "320K", "--embed-thumbnail"],
+    ),
+    "aiff": (
+        "AIFF",
+        "Decoded, uncompressed (~10 MB/min): no further loss, no quality gained. Plays "
+        "everywhere, also on old CDJs",
+        # Not an --audio-format; ffmpeg writes AIFF tags (ID3) only when asked; yt-dlp
+        # can't embed a thumbnail in AIFF and fails if asked to
+        ["-f", "ba", "--recode-video", "aiff",
+         "--postprocessor-args", "Metadata+ffmpeg_o:-write_id3v2 1"],
+    ),
+    "flac": (
+        "FLAC",
+        "Decoded, lossless (~5-6 MB/min): keeps YouTube's lossy audio exactly, no quality "
+        "gained. Most DJ software, CDJ-2000NXS2 and newer",
+        ["-f", "ba", "-x", "--audio-format", "flac", "--embed-thumbnail"],
+    ),
+}
+DEFAULT_FORMAT = "m4a"
+
 PROGRESS = "ytcrate-progress "
 DONE = "ytcrate-file "
 COUNT = "ytcrate-count "
@@ -403,12 +442,13 @@ def uses_archive(track: Track) -> bool:
 
 
 def download_args(
-    track: Track, music: Path, temp: Path, archived: bool, cookies: str = ""
+    track: Track, music: Path, temp: Path, archived: bool, cookies: str = "",
+    audio_format: str = DEFAULT_FORMAT,
 ) -> list[str]:
     args = [
         *_base(cookies),
-        *("-f", "ba", "-x", "--audio-format", "flac"),
-        *("--embed-thumbnail", "--embed-metadata", "--no-playlist"),
+        *FORMATS.get(audio_format, FORMATS[DEFAULT_FORMAT])[2],
+        *("--embed-metadata", "--no-playlist"),
         # Built in temp and moved when complete: no half files in the library
         *("-P", f"home:{music}", "-P", f"temp:{temp}"),
         *("-o", output_template(track)),

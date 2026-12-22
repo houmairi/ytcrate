@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import crates, index, mix, mixxx_sync, update, yt, ytdlp_fetch
-from .library import Library, flac_tags, real_genre, video_id
+from .library import Library, is_audio, read_tags, real_genre, set_tags, video_id
 
 PARALLEL = 2
 ATTEMPTS = 8
@@ -390,6 +390,19 @@ class Window(QMainWindow):
             action.setToolTip(COOKIES_TIP)
             self.cookie_actions.addAction(action)
         self.cookie_actions.triggered.connect(lambda action: self.set_cookie_browser(action.data()))
+        self.format_menu = menu.addMenu("File format")
+        self.format_menu.setToolTipsVisible(True)
+        self.format_menu.menuAction().setToolTip("For new downloads; files already there stay as they are")
+        self.format_actions = QActionGroup(self.format_menu)
+        chosen = self.audio_format
+        for key, (name, tip, _) in yt.FORMATS.items():
+            action = self.format_menu.addAction(name + (" (default)" if key == yt.DEFAULT_FORMAT else ""))
+            action.setCheckable(True)
+            action.setChecked(key == chosen)
+            action.setData(key)
+            action.setToolTip(tip)
+            self.format_actions.addAction(action)
+        self.format_actions.triggered.connect(lambda action: self.set_audio_format(action.data()))
         menu.addAction("Reload playlists and music folder", self.reload)
         menu.addAction("Cancel waiting downloads and analyses", self.cancel_waiting)
         menu.addSeparator()
@@ -720,6 +733,19 @@ class Window(QMainWindow):
             action.setChecked(action.data() == browser)
         name = yt.COOKIE_BROWSERS.get(browser)
         self.statusBar().showMessage(f"Cookies from {name}" if name else "No cookies")
+
+    @property
+    def audio_format(self) -> str:
+        """The file format of new downloads, a key of yt.FORMATS."""
+        chosen = self.settings.value("audio_format", yt.DEFAULT_FORMAT, type=str)
+        return chosen if chosen in yt.FORMATS else yt.DEFAULT_FORMAT
+
+    def set_audio_format(self, key: str):
+        key = key if key in yt.FORMATS else yt.DEFAULT_FORMAT
+        self.settings.setValue("audio_format", key)
+        for action in self.format_actions.actions():
+            action.setChecked(action.data() == key)
+        self.statusBar().showMessage(f"New downloads: {yt.FORMATS[key][0]}")
 
     def load_playlists(self):
         _kill(self.playlists_process)  # a reload while the last list is still coming
@@ -1362,17 +1388,17 @@ class Window(QMainWindow):
         self.listing = self._run(yt.radio_args(seed.id, self.cookie_browser), first, failed)
 
     def file_seed(self, text) -> yt.Track | None:
-        """A track for a FLAC file (path or file:// link) that has its YouTube id in "purl"."""
+        """A track for an audio file (path or file:// link) that has its YouTube link in its tags."""
         text = text.strip()
         path = QUrl(text).toLocalFile() if text.startswith("file:") else text
-        if not path.lower().endswith(".flac") or not Path(path).expanduser().is_file():
+        if not is_audio(path) or not Path(path).expanduser().is_file():
             return None
         path = str(Path(path).expanduser())
-        vid = video_id(path)
+        tags = read_tags(path)
+        vid = video_id(path, tags)
         if vid is None:
             self.statusBar().showMessage(f"No YouTube link in the tags of {Path(path).name}")
             return None
-        tags = flac_tags(path)
         return yt.Track(vid, tags.get("title") or Path(path).stem, tags.get("artist", ""))
 
     def dragEnterEvent(self, event):
@@ -1395,7 +1421,7 @@ class Window(QMainWindow):
     @staticmethod
     def _dropped_seed_paths(event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        return [u.toLocalFile() for u in urls if u.toLocalFile().lower().endswith(".flac")]
+        return [u.toLocalFile() for u in urls if is_audio(u.toLocalFile())]
 
     # ---- table -----------------------------------------------------------
 
@@ -1606,10 +1632,18 @@ class Window(QMainWindow):
         return written
 
     def _tag_download(self, track, path) -> str:
-        """A track from a genre playlist gets that genre, unless the file has one of its own.
+        """The video's link, if yt-dlp did not write it where ytcrate reads it, and for a
+        track from a genre playlist that genre, unless the file has one of its own.
         Returns why it could not be written, else ""."""
         self.library.genres.pop(path, None)  # a new file: read its tags again
-        if not track.genre or self.library.genre(path):
+        tags = read_tags(path)
+        if video_id(path, tags) != track.id:  # else it would not be found as "✓ ready" again
+            try:
+                set_tags(path, {"purl": track.url})
+            except (OSError, ValueError) as e:
+                return f"YouTube link not written: {e}"
+        if not track.genre or real_genre(tags.get("genre")):
+            self.library.genres[path] = tags.get("genre", "")
             return ""
         try:
             self.library.set_genre(path, track.genre)
@@ -1716,7 +1750,7 @@ class Window(QMainWindow):
             lambda e: e == QProcess.ProcessError.FailedToStart and finished()
         )
         archived = track.id in self.library.archived
-        args = yt.download_args(track, self.music, self.temp, archived, self.cookie_browser)
+        args = yt.download_args(track, self.music, self.temp, archived, self.cookie_browser, self.audio_format)
         process.start(yt.ytdlp(), args)
 
     def _retry(self, track, attempt):
