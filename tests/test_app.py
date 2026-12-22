@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(yt, "ytdlp", lambda: str(Path(__file__).with_name("fake_ytdlp.py")))
     monkeypatch.setattr(app_module, "BULK_PAUSE_MS", 10)
     monkeypatch.setattr(app_module, "RETRY_PAUSE_MS", 10)
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "calls.jsonl"))
     music = tmp_path / "music"
     music.mkdir()
     window = make_window(qt, tmp_path)
@@ -45,6 +47,16 @@ def _wait(qt, window, until=None):
         assert time.time() < end, "downloads did not finish"
         qt.processEvents()
         time.sleep(0.005)
+
+
+def calls(tmp_path) -> list[list[str]]:
+    """The arguments of every fake yt-dlp run so far."""
+    log = tmp_path / "calls.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def sidebar_texts(window):
+    return [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
 
 
 def tracks(n, playlist="p"):
@@ -215,6 +227,113 @@ def test_own_playlists_cannot_be_followed(window):
     assert not window.follow_button.isVisibleTo(window)
     window.follow(yt.Playlist("mine", "https://www.youtube.com/playlist?list=PLmine"))
     assert window.followed_playlists() == []
+
+
+def test_fresh_start_asks_no_channel_until_one_is_set(window, tmp_path):
+    assert not window.channel_asked() and window.channel == ""
+    assert window.playlists_process is None
+    assert sidebar_texts(window) == [app_module.NO_CHANNEL]
+    assert not any("/playlists" in " ".join(args) or "@" in " ".join(args) for args in calls(tmp_path))
+    asked = []
+    window.ask_channel = lambda first=False: asked.append(first)
+    window.open_playlist(window.sidebar.item(0))  # the hint line asks for the channel
+    assert asked == [False] and window.current is None
+    del window.ask_channel
+
+    assert not window.set_channel("not a channel at all")
+    assert not window.channel_asked()
+    assert window.set_channel("https://www.youtube.com/@Someone/videos")
+    assert window.channel == "https://www.youtube.com/@Someone/playlists"
+    window.wait(lambda: window.playlists_process is None)
+    assert sidebar_texts(window) == ["@Someone 1", "@Someone 2"]
+    assert calls(tmp_path)[-1][-2:] == ["--", "https://www.youtube.com/@Someone/playlists"]
+
+    window.set_channel("@Other")  # changing it reloads My playlists
+    window.wait(lambda: window.playlists_process is None)
+    assert sidebar_texts(window) == ["@Other 1", "@Other 2"]
+
+    window.set_channel("")  # none again: no more requests
+    before = len(calls(tmp_path))
+    window.reload()
+    assert sidebar_texts(window) == [app_module.NO_CHANNEL]
+    assert len(calls(tmp_path)) == before
+    assert window.channel_asked()
+
+
+def test_channel_is_kept_across_restarts(window, tmp_path):
+    window.set_channel("@Someone")
+    window.close()
+    again = make_window(QApplication.instance(), tmp_path)
+    try:
+        assert again.channel_asked() and again.channel == "https://www.youtube.com/@Someone/playlists"
+        again.wait(lambda: again.playlists_process is None)
+        assert sidebar_texts(again) == ["@Someone 1", "@Someone 2"]
+    finally:
+        again.close()
+
+
+def test_channel_dialog(window, monkeypatch):
+    answers = []
+
+    def exec_(dialog):
+        dialog.field.setText(answers.pop(0))
+        if answers and answers[0] == "skip":
+            answers.pop(0)
+            dialog.skip()
+        else:
+            dialog.accept()
+            if dialog.result() != app_module.QDialog.DialogCode.Accepted:  # not a channel
+                assert dialog.error.isVisibleTo(dialog)
+                dialog.field.setText(answers.pop(0))
+                dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(app_module.ChannelDialog, "exec", exec_)
+    answers += ["typo with spaces", "youtube.com/@Mine"]
+    window.ask_channel(first=True)
+    assert window.channel == "https://www.youtube.com/@Mine/playlists"
+    first = app_module.ChannelDialog(window, window.channel, first=True)
+    assert first.field.text() == "@Mine"
+    assert "Skip" in [b.text() for b in first.buttons.buttons()]
+    answers += ["@Mine", "skip"]
+    window.ask_channel(first=True)
+    assert window.channel_asked() and window.channel == ""
+
+
+def test_cookie_browser_goes_to_every_yt_dlp_run(window, tmp_path):
+    assert window.cookie_browser == ""
+    browsers = {a.data(): a for a in window.cookie_actions.actions()}
+    assert list(browsers) == ["", *yt.COOKIE_BROWSERS] and browsers[""].isChecked()
+    assert "Windows" in browsers["chrome"].toolTip()
+    browsers["chrome"].trigger()
+    assert window.cookie_browser == "chrome" and browsers["chrome"].isChecked()
+    assert not browsers[""].isChecked()
+
+    window.set_channel("@Someone")  # lists
+    window.wait(lambda: window.playlists_process is None)
+    window.download(tracks(1))  # downloads
+    window.wait()
+    window.open_genre("House")  # genre search and its track counts
+    window.wait(lambda: window.genre_process is None and not window.count_processes)
+    window.open_radio(yt.Track("VXGynIEVjfo", "Love", "Laurent"))  # track radio
+    window.wait(lambda: window.listing is None and not window.radio_processes)
+    runs = calls(tmp_path)
+    assert len(runs) >= 5
+    assert all(args[args.index("--cookies-from-browser") + 1] == "chrome" for args in runs)
+    assert QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat).value("cookie_browser") == "chrome"
+
+
+def test_old_firefox_cookie_switch_carries_over(tmp_path):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("cookies", True)
+    settings.sync()
+    (tmp_path / "music").mkdir()
+    window = make_window(QApplication.instance() or QApplication([]), tmp_path)
+    try:
+        assert window.cookie_browser == "firefox"
+        assert [a.data() for a in window.cookie_actions.actions() if a.isChecked()] == ["firefox"]
+    finally:
+        window.close()
 
 
 def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):

@@ -13,6 +13,17 @@ a Mixxx deck.
 Needs PySide6, yt-dlp and ffmpeg, and numpy for "Find BPM and key". Node is used by
 yt-dlp if present.
 
+- **My playlists** are the playlists of your own YouTube channel. At the first
+  start ytcrate asks for it once: its `@handle` (e.g. `@Roktoru`), a link to the
+  channel or to its playlists page. "Skip" uses ytcrate without one: then no
+  channel is asked for its playlists at all, and "My playlists" says so.
+  Options → "My YouTube channel…" (or right-click "My playlists") changes it
+  later and reloads the list; files already downloaded stay where they are.
+- **Cookies**: Options → "Use cookies from" (none by default) lets yt-dlp sign
+  in to YouTube with the cookies of Firefox, Chrome, Edge, Brave, Safari …, for
+  private playlists or when YouTube asks to sign in. It applies to downloads,
+  lists and "Find BPM and key". Chrome-based browsers on Windows may refuse
+  (app-bound encryption); Firefox works there.
 - **Playlist tracks** go to `~/Music/<playlist>/NNN - Title.flac` and into
   `~/Music/archive.txt`: same layout and archive as the yt-dlp playlist command,
   so both can be mixed.
@@ -91,7 +102,6 @@ yt-dlp if present.
   renamed or moved files are still recognised.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
-- The channel is set in `ytcrate/yt.py` (`CHANNEL`).
 - **Updates**: ytcrate runs from this git checkout. At start and every 6 hours it
   fetches `main` from GitHub in the background and installs what is new (a
   fast-forward); "Updated: restart" at the bottom right starts the new version,
