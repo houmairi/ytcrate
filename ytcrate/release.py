@@ -335,10 +335,14 @@ def update(data: Path, current: str, install: Install | None, api: str = API, sk
             if problem:
                 return HELD, f"Update to {release.version} not installed, it does not start here: {problem}"
             if install.kind == APPIMAGE:
-                previous = work / PREVIOUS
-                previous.mkdir()
-                shutil.copy2(install.target, previous / install.target.name)
-                _keep(data, PREVIOUS, previous / install.target.name, version=current)
+                # An update that has not run yet (no restart since) is no previous version:
+                # the one kept then (the running one) stays
+                waiting = newer(str(_read(data, INSTALLED).get("version") or ""), current)
+                if not (waiting and previous_version(data)):
+                    previous = work / PREVIOUS
+                    previous.mkdir()
+                    shutil.copy2(install.target, previous / install.target.name)
+                    _keep(data, PREVIOUS, previous / install.target.name, version=current)
                 _put(new, install.target)
                 _write(data, INSTALLED, version=release.version)
             else:

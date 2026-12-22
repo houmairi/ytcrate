@@ -12,7 +12,7 @@ import pytest
 from ytcrate import release, system, update
 from ytcrate.release import APPIMAGE, FOLDER, Install
 
-OLD, NEW = "2026.12.22.1", "2026.12.22.2"
+OLD, NEW, NEWER = "2026.12.22.1", "2026.12.22.2", "2026.12.22.3"
 IMAGE = "ytcrate-linux.AppImage"
 ZIP = "ytcrate-windows.zip"
 
@@ -147,6 +147,22 @@ def test_linux_update_and_go_back(tmp_path, linux):
     # "Check for updates now" installs it again
     assert release.update(data, OLD, install, api, test=passes)[0] == update.UPDATED
     assert install.target.read_bytes() == b"new"
+
+
+def test_two_releases_before_a_restart_keep_the_running_one(tmp_path, linux):
+    data, install = linux
+    api = publish(tmp_path / "r", NEW, {IMAGE: b"new"})
+    assert release.update(data, OLD, install, api, test=passes)[0] == update.UPDATED
+    api = publish(tmp_path / "r2", NEWER, {IMAGE: b"newer"})
+    status, message = release.update(data, OLD, install, api, test=passes)  # still running OLD
+    assert (status, message) == (update.UPDATED, f"ytcrate {NEWER}")
+    assert install.target.read_bytes() == b"newer"
+    assert release.kept(data, release.PREVIOUS).read_bytes() == b"old"  # NEW never ran
+    assert release.previous_version(data) == OLD
+    assert release.update(data, OLD, install, api, test=lambda p, v: 1 / 0)[0] == update.UPDATED
+    release.cleanup(data, NEWER)
+    assert release.go_back(data, install) == OLD
+    assert install.target.read_bytes() == b"old"
 
 
 def test_failed_self_test_installs_nothing(tmp_path, linux):

@@ -176,3 +176,10 @@ jobs:
           --notes-file notes.md release/ytcrate-linux.AppImage release/ytcrate-windows.zip
           release/ytcrate-macos.dmg release/SHA256SUMS
       - run: gh release edit "$VERSION" --draft=false --latest
+      # A draft left behind would hold its number: the version job cannot see drafts
+      - name: Remove the draft if publishing failed
+        if: failure()
+        run: |
+          if [ "$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$VERSION" --yes --cleanup-tag
+          fi
