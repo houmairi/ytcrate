@@ -284,14 +284,22 @@ def _copy_tree(source: Path, target: Path):
         shutil.copytree(source, target, symlinks=True)
 
 
-def _keep(data: Path, which: str, path: Path, **values):
-    """Move path into DATA/update/<which>, noted in <which>.json with values."""
+def _remove(path: Path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _keep(data: Path, which: str, path: Path, name: str = "", **values):
+    """Move path into DATA/update/<which> (as name, default its own), noted in <which>.json."""
     place = folder(data) / which
+    name = name or path.name.removesuffix(".replaced")
     _forget(data, which)
     shutil.rmtree(place, ignore_errors=True)
     place.mkdir(parents=True)
-    shutil.move(str(path), str(place / path.name))
-    _write(data, which, name=path.name, **values)
+    shutil.move(str(path), str(place / name))
+    _write(data, which, name=name, **values)
 
 
 def update(data: Path, current: str, install: Install | None, api: str = API, skip: str = "",
@@ -300,7 +308,8 @@ def update(data: Path, current: str, install: Install | None, api: str = API, sk
     if not current:
         return HELD, "Updates are off: this copy of ytcrate was built by hand (it has no version)"
     if install is None:
-        return HELD, "Updates are off: start the ytcrate-linux.AppImage file to get them"
+        return HELD, ("Updates are off for this copy of ytcrate: start the AppImage file (Linux)"
+                      " or ytcrate in Applications (macOS) to get them")
     name = asset()
     if name is None:
         return HELD, f"There are no ytcrate builds for {platform.system()}"
@@ -412,23 +421,26 @@ def finish(data: Path, pid: int, back: bool, target: Path, start: list[str] | No
     source, values = kept(data, which), _read(data, which)
     if source is None:
         raise Error(f"nothing in {folder(data) / which}")
-    aside = folder(data) / "replaced"
-    shutil.rmtree(aside, ignore_errors=True)
-    aside.mkdir(parents=True)
-    _retry(lambda: shutil.move(str(target), str(aside / target.name)), until + wait)
+    # Renamed next to itself: one step on the same drive, nothing half moved if a file is held
+    aside = target.with_name(f"{target.name}.replaced")
+    _remove(aside)
+    _retry(lambda: os.rename(target, aside), until + wait)
     try:
         _copy_tree(source, target)
     except (OSError, Error):
-        shutil.rmtree(target, ignore_errors=True)
-        shutil.move(str(aside / target.name), str(target))
+        _remove(target)
+        os.rename(aside, target)
         raise
     _forget(data, STAGED)
     if back:
         _forget(data, PREVIOUS)  # cleanup() removes the copy this runs from at the next start
-        shutil.rmtree(aside, ignore_errors=True)
+        _remove(aside)
     else:
-        _keep(data, PREVIOUS, aside / target.name, version=values.get("previous") or "")
-        shutil.rmtree(aside, ignore_errors=True)
+        try:
+            _keep(data, PREVIOUS, aside, version=values.get("previous") or "")
+        except OSError:  # no way back then, but the new version is in place
+            _forget(data, PREVIOUS)
+        _remove(aside)
     if start is not None:
         launch(target, start)
 
