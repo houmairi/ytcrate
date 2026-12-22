@@ -30,9 +30,9 @@ def test_parse_tracks():
 def test_playlist_download_uses_wiki_layout_and_archive():
     track = yt.Track("VXGynIEVjfo", "Love", playlist="50% / a: b?", index=7)
     args = yt.download_args(track, M, T, archived=False)
-    assert {"home:/m", "temp:/t"} < set(args)
+    assert {f"home:{M}", f"temp:{T}"} < set(args)
     assert args[args.index("-o") + 1] == "50%% ⧸ a： b？/007 - %(title)s.%(ext)s"
-    assert args[args.index("--download-archive") + 1] == "/m/archive.txt"
+    assert args[args.index("--download-archive") + 1] == str(M / "archive.txt")
     assert args[-2:] == ["--", track.url]
     assert "--cookies-from-browser" not in args
 

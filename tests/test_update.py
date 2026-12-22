@@ -170,3 +170,7 @@ def test_close_during_a_check(window, monkeypatch):
     window.check_updates()
     window.update_process.waitForStarted()
     window.close()  # the fixture checks that the temporary folder is gone
+
+
+def test_answer_with_windows_line_ends():
+    assert update.parse("updated\r\nthird\r\nsecond\r\n") == (update.UPDATED, "third\nsecond")

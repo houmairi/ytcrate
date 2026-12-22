@@ -34,7 +34,8 @@ def command() -> list[str]:
 
 def parse(output: str) -> tuple[str, str]:
     """Output of command() -> (status, message)"""
-    status, _, message = output.strip().partition("\n")
+    # \r\n from a process on Windows
+    status, _, message = output.replace("\r\n", "\n").strip().partition("\n")
     if status not in (CURRENT, UPDATED, HELD, FAILED):
         return FAILED, "no answer from the update check"
     return status, message

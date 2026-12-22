@@ -146,7 +146,7 @@ def set_tags(path, tags: dict[str, str]):
             copy.save(v2_version=3 if copy.tags.version[:2] == (2, 3) else 4)
         else:
             copy.save()
-        with open(temp, "rb") as f:
+        with open(temp, "r+b") as f:  # Windows: no fsync on a file opened only for reading
             os.fsync(f.fileno())
         shutil.copymode(path, temp)
         os.replace(temp, path)
