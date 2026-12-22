@@ -50,3 +50,17 @@ def fits(seed: tuple[float | None, str], other: tuple[float | None, str] | None)
     if not bpm or camelot(key) is None:
         return None
     return bpm_fits(seed[0], bpm) and key_fits(seed[1], key)
+
+
+# Key names as Mixxx and ytcrate's analysis spell them, by Camelot code
+KEY_NAMES = {camelot(k): k for k in "C Db D Eb E F F# G Ab A Bb B Cm C#m Dm Ebm Em Fm F#m Gm G#m Am Bbm Bm".split()}
+NOTATIONS = {"name": "Am", "camelot": "8A (Camelot)"}  # how a key is written into files
+DEFAULT_NOTATION = "name"
+
+
+def key_text(key: str, notation: str = DEFAULT_NOTATION) -> str:
+    """A key in the notation asked for ("Am" or "8A"); "" if it is no key."""
+    code = camelot(key)
+    if code is None:
+        return ""
+    return f"{code[0]}{code[1]}" if notation == "camelot" else KEY_NAMES[code]

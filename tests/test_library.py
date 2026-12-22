@@ -6,7 +6,8 @@ import pytest
 
 from audio import CODECS, make
 from ytcrate.library import (
-    Library, audio_info, is_audio, read_tags, real_genre, set_genre, set_tags, video_id,
+    MARK, Library, audio_info, bpm_text, is_audio, own_mark, own_tags, read_tags, real_genre, set_genre,
+    set_tags, video_id, whole_bpm, write_own,
 )
 
 URL = "https://www.youtube.com/watch?v=VXGynIEVjfo"
@@ -192,3 +193,71 @@ def test_library_genres(tmp_path):
     other = tmp_path / "b.m4a"
     make(other, {"genre": "Soul"})
     assert lib.genre(str(other)) == "Soul"  # read when first asked
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_bpm_and_key_where_each_format_keeps_them(tmp_path, kind):
+    """TBPM / TKEY in ID3, tmpo (whole numbers) and free-form initialkey in M4A, BPM and
+    INITIALKEY in Vorbis comments; the comment as a COMM frame in ID3."""
+    import mutagen
+    file = make(tmp_path / f"a.{kind}", {"genre": "Music", "comment": URL, "purl": URL})
+    # M4A has no purl from yt-dlp: ytcrate writes it before the comment loses the bare link
+    set_tags(file, {"bpm": bpm_text(123.97, whole_bpm(file)), "initialkey": "Am", "comment": f"Love {URL}",
+                    "purl": URL})
+    tags = read_tags(file)
+    assert (tags["bpm"], tags["initialkey"]) == ("124" if kind == "m4a" else "123.97", "Am")
+    assert tags["comment"] == f"Love {URL}" and video_id(file) == "VXGynIEVjfo"
+    raw = mutagen.File(file).tags
+    if kind in ("mp3", "aiff"):
+        assert (str(raw["TBPM"]), str(raw["TKEY"])) == ("123.97", "Am")
+        assert [str(f) for f in raw.getall("COMM")] == [f"Love {URL}"] and not raw.getall("TXXX:comment")
+    elif kind == "m4a":
+        assert raw["tmpo"] == [124] and raw["----:com.apple.iTunes:initialkey"] == [b"Am"]
+    else:
+        assert ("BPM", "123.97") in list(raw) and ("INITIALKEY", "Am") in list(raw)
+
+
+def test_bpm_text():
+    assert [bpm_text(b) for b in (124.0, 123.97, 123.966, 87.5)] == ["124", "123.97", "123.97", "87.5"]
+    assert bpm_text(123.5, whole=True) == "124" and whole_bpm("/m/a.M4A") and not whole_bpm("a.mp3")
+
+
+def test_own_tags_never_overwrite_others():
+    values = {"artist": "Laurent", "title": "Love", "bpm": "124", "initialkey": "Am"}
+    # empty fields are written and marked as ytcrate's
+    changes = own_tags({"title": "x"}, values)
+    assert changes.keys() == {"artist", "bpm", "initialkey", MARK}
+    assert own_mark(changes) == {"artist": "Laurent", "bpm": "124", "initialkey": "Am"}
+    # a title from someone else stays, unless it counts as ytcrate's (yt-dlp, just downloaded)
+    assert own_tags({"title": "x"}, {"title": "Love"}) == {}
+    assert own_tags({"title": "x"}, {"title": "Love"}, ours=("title",))["title"] == "Love"
+    # ytcrate's own value may change (a new analysis, Camelot instead of Am) ...
+    tags = {"initialkey": "Am", MARK: '{"initialkey": "Am"}'}
+    assert own_tags(tags, {"initialkey": "8A"}) == {"initialkey": "8A", MARK: '{"initialkey": "8A"}'}
+    assert own_tags(tags, {"initialkey": "Am"}) == {}
+    # ... not once Mixxx, Mixed In Key or the user changed it
+    assert own_tags({"initialkey": "8A - Energy 6", MARK: '{"initialkey": "Am"}'}, {"initialkey": "Am"}) == {}
+    # the same value from someone else is left theirs; a broken mark counts for nothing
+    assert own_tags({"bpm": "124"}, {"bpm": "124"}) == {}
+    assert own_tags({"bpm": "120", MARK: "{broken"}, {"bpm": "124"}) == {}
+    assert own_tags({}, {"bpm": "", "initialkey": ""}) == {}
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_write_own_in_every_format(tmp_path, kind):
+    file = make(tmp_path / f"a.{kind}", {"genre": "Music", "purl": URL, "comment": URL, "artist": "Mixed In Key fan"})
+    bpm = bpm_text(123.97, whole_bpm(file))
+    assert write_own(file, {"bpm": bpm, "initialkey": "Am", "artist": "Laurent"}) == ["bpm", "initialkey"]
+    assert write_own(file, {"bpm": bpm, "initialkey": "8A"}) == ["bpm", "initialkey"]  # its own: updated
+    set_tags(file, {"initialkey": "9A"})  # another program
+    assert write_own(file, {"initialkey": "Am"}) == []
+    tags = read_tags(file)
+    assert (tags["bpm"], tags["initialkey"], tags["artist"]) == (bpm, "9A", "Mixed In Key fan")
+    assert own_mark(tags) == {"bpm": bpm, "initialkey": "8A"} and video_id(file) == "VXGynIEVjfo"
+
+
+def test_write_own_refuses_broken_files(tmp_path):
+    file = tmp_path / "a.m4a"
+    file.write_bytes(b"junk")
+    with pytest.raises(ValueError):
+        write_own(file, {"bpm": "124"})

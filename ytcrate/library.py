@@ -3,13 +3,14 @@
 Tags are read and written with mutagen for every format ytcrate downloads (M4A, Opus,
 MP3, AIFF, FLAC) and the ones a music folder has besides (Ogg)."""
 
+import json
 import os
 import re
 import shutil
 from pathlib import Path
 
 import mutagen
-from mutagen.id3 import ID3, TXXX
+from mutagen.id3 import COMM, ID3, TXXX
 from mutagen.mp4 import MP4FreeForm, MP4Tags
 from mutagen.oggopus import OggOpus
 
@@ -30,13 +31,17 @@ YOUTUBE_CATEGORIES = {
 MP4_KEYS = {
     "title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "albumartist": "aART",
     "date": "\xa9day", "genre": "\xa9gen", "composer": "\xa9wrt", "comment": "\xa9cmt",
-    "description": "desc",
+    "description": "desc", "bpm": "tmpo",  # whole numbers; the key is free-form "initialkey"
 }
 ID3_KEYS = {
     "title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2", "date": "TDRC",
-    "genre": "TCON", "composer": "TCOM", "tracknumber": "TRCK",
+    "genre": "TCON", "composer": "TCOM", "tracknumber": "TRCK", "bpm": "TBPM", "initialkey": "TKEY",
 }
 FREEFORM = "----:com.apple.iTunes:"
+# What ytcrate wrote into a file, as JSON {field: value}: such a field may be updated as long
+# as it still holds that value; anything else in it came from the user or another program
+MARK = "ytcrate"
+OWN_FIELDS = ("artist", "title", "bpm", "initialkey")
 
 
 def is_audio(path) -> bool:
@@ -158,6 +163,15 @@ def set_tags(path, tags: dict[str, str]):
 
 def _put(tags, key: str, value: str):
     if isinstance(tags, ID3):
+        if key == "comment":  # a COMM frame, what DJ software reads; ffmpeg wrote a TXXX
+            for name, frame in list(tags.items()):
+                if (frame.FrameID == "TXXX" and frame.desc.lower() == key) or (
+                    frame.FrameID == "COMM" and frame.desc == ""
+                ):
+                    del tags[name]
+            if value:
+                tags.add(COMM(encoding=3, lang="eng", desc="", text=[value]))
+            return
         if key in ID3_KEYS:
             tags.delall(ID3_KEYS[key])
             if value:
@@ -174,14 +188,73 @@ def _put(tags, key: str, value: str):
             if name == atom or (name.startswith(FREEFORM) and name[len(FREEFORM):].lower() == key):
                 del tags[name]
         if value:
-            if atom:
+            if atom == "tmpo":
+                tags[atom] = [round(float(value))]
+            elif atom:
                 tags[atom] = [value]
             else:
                 tags[FREEFORM + key] = [MP4FreeForm(value.encode())]
     elif value:
-        tags[key] = [value]  # Vorbis comments: replaces the key in any case
+        tags[key.upper()] = [value]  # Vorbis comments: replaces the key in any case
     elif key in tags:
         del tags[key]
+
+
+def bpm_text(bpm: float, whole: bool = False) -> str:
+    """BPM as written into a file: "124", "123.97"; whole numbers only for M4A's tmpo."""
+    if whole:
+        return str(round(bpm))
+    return f"{bpm:.2f}".rstrip("0").rstrip(".")
+
+
+def whole_bpm(path) -> bool:
+    """M4A keeps the BPM as a whole number (tmpo)."""
+    return str(path).lower().endswith((".m4a", ".mp4"))
+
+
+def own_mark(tags: dict[str, str]) -> dict[str, str]:
+    """What ytcrate wrote into a file before ({} if nothing or unreadable)."""
+    try:
+        mark = json.loads(tags.get(MARK) or "{}")
+    except ValueError:
+        return {}
+    return {str(k): str(v) for k, v in mark.items()} if isinstance(mark, dict) else {}
+
+
+def own_tags(tags: dict[str, str], values: dict[str, str], ours=()) -> dict[str, str]:
+    """The tag changes that put values (artist, title, bpm, initialkey) into a file with
+    these tags, never over a value from someone else: a field is written only when it is
+    empty or still holds what ytcrate wrote there (see MARK). ours: fields that are ytcrate's
+    whatever they hold (yt-dlp's artist and title in a file just downloaded).
+
+    Returns {} if nothing changes, else the fields to write and the updated mark."""
+    mark = own_mark(tags)
+    changes = {}
+    for field, value in values.items():
+        current = tags.get(field, "").strip()
+        if not value or not (field in ours or not current or mark.get(field) == current):
+            continue
+        if current != value:
+            changes[field] = value
+        if mark.get(field) != value:
+            mark[field] = value
+            changes[MARK] = ""
+    if MARK in changes:
+        changes[MARK] = json.dumps(mark, ensure_ascii=False, sort_keys=True)
+    return changes
+
+
+def write_own(path, values: dict[str, str]) -> list[str]:
+    """Write values into a file as own_tags allows. Returns the fields written (a field that
+    holds the value already counts). Raises OSError / ValueError."""
+    tags = read_tags(path)
+    if not tags and _open(path) is None:
+        raise ValueError("not an audio file with tags")
+    changes = own_tags(tags, values)
+    if changes:
+        set_tags(path, changes)
+    mark = own_mark({**tags, **changes})
+    return [f for f, v in values.items() if v and mark.get(f) == v]
 
 
 def video_id(path, tags: dict[str, str] | None = None) -> str | None:
