@@ -13,7 +13,7 @@ for what you may download.
     python3 -m pytest       # tests
 
 Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.g.
-`python3-mutagen` or `pip install mutagen`) and ffmpeg, and numpy for "Find BPM and key".
+`python3-mutagen` or `pip install mutagen`) and ffmpeg, and numpy for BPM and key.
 
 - **yt-dlp** is not part of ytcrate. If none is found at the first start,
   ytcrate offers to download it: the standalone binary for your system
@@ -115,11 +115,18 @@ Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.
   genres also go into Mixxx's library with the crates (while it is closed),
   over an empty genre, a YouTube category or the genre ytcrate replaced, never
   over one set in Mixxx.
+- **Artist, title, BPM and key in the files** (see "Tags in the files" below):
+  every download gets artist and title, genre, and BPM and key, so any DJ program
+  sees them on import. Each download is analysed from its file (a few seconds, one
+  at a time) unless "Find BPM and key" or Mixxx already knows the values. For files
+  already there: right-click, "Write BPM and key into files" (from Mixxx, the index,
+  or a new analysis). Options → "Key notation in files": `Am` (default) or the
+  Camelot code `8A`.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
 - "✓ ready" is found through the YouTube link in the file's tags (`purl`, in M4A
-  the comment, which yt-dlp's `--embed-metadata` writes; ytcrate adds a `purl` if a
-  download has neither), so renamed or moved files are still recognised, in any format.
+  the comment, which yt-dlp's `--embed-metadata` writes; ytcrate adds a `purl` to
+  every download, M4A too), so renamed or moved files are still recognised, in any format.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
 - **Updates**: ytcrate runs from this git checkout. At start and every 6 hours it
@@ -151,6 +158,46 @@ The setting applies to new downloads. Files already there stay as they are and k
 working: a music folder can mix formats ("✓ ready", genres, crates, Mixxx, "Similar
 tracks" and BPM/key work for each). Tags are read and written with mutagen; a tag
 change goes into a copy that then replaces the file, so a file is never half written.
+
+## Tags in the files
+
+| Format | Artist, title, genre | BPM | Key |
+|---|---|---|---|
+| FLAC, Opus | `ARTIST`, `TITLE`, `GENRE` | `BPM` (123.97) | `INITIALKEY` |
+| MP3, AIFF (ID3) | `TPE1`, `TIT2`, `TCON` | `TBPM` (123.97) | `TKEY` |
+| M4A | `©ART`, `©nam`, `©gen` | `tmpo` (whole numbers: 124) | `----:com.apple.iTunes:initialkey` |
+
+- **Artist and title**: YouTube's own artist and track when it has them (YouTube
+  Music releases, "Artist - Topic" channels); else "Artist - Title" is split from the
+  video title (also at `–` and `—`), without "(Official Video)", "[HD]", "(Lyrics)",
+  "(Free Download)", "| Official Music Video" and the like; "(Extended Mix)",
+  "(feat. …)" or remixes stay. Without a dash the channel is the artist ("Artist -
+  Topic" and "…VEVO" shortened). The full video title and the link go into the
+  comment (a `COMM` frame in ID3), the link also into `purl`.
+- **Never overwritten**: artist, title, BPM and key are only written where the file
+  has none, or where it still holds what ytcrate wrote there before. ytcrate notes
+  what it wrote in a `YTCRATE` tag (TXXX in ID3, free-form in M4A), as JSON. A value
+  Mixxx, Mixed In Key, Traktor or you put there differs from that note and stays.
+
+What each DJ program does with them (as far as checked, 2026-12-22):
+
+- **Mixxx 2.4/2.5**: reads all of them when it first adds a track, before it
+  analyses it (checked in Mixxx's source: a BPM from the tag becomes a beat grid,
+  a key from the tag is kept unless "Re-analyze key when settings change" is on).
+  Its beat analysis may still move the grid. Tracks Mixxx knows already are not read
+  again on a rescan: Library → Metadata → "Import From File Tags". Write the tags
+  before dragging a track into Mixxx: a download is analysed in the seconds after it
+  finished ("…" in the BPM column).
+- **Rekordbox 6/7**: *not checked by hand yet.* Right-click → "Reload Tag" reads a
+  file's tags again; Mixed In Key's guide uses it to bring in key and BPM, and forum
+  answers say Rekordbox's own analysis sets the BPM and grid. Whether a new import
+  shows BPM and key from the tags before analysis, and whether it reads a Camelot
+  `8A` in `TKEY`, is open. Rekordbox does not play Opus.
+- **Serato DJ**: reads `TBPM` and `TKEY` from MP3 (Mixed In Key's workflow); its
+  analysis with "Set BPM" / "Set Key" on overwrites them. Not checked for FLAC and
+  M4A. No Opus.
+- **Traktor Pro**: reports say it reads them on import, but its import analysis
+  replaces BPM and key unless those are deselected (or the track is locked). No Opus.
 
 ## Legal
 

@@ -355,7 +355,9 @@ def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
     assert row["path"] == path and row["bpm"] is None
     assert (row["title"], row["playlist"], row["genre"]) == ("Track 1", "Mix 2", "Afro House")
     assert row["source"] == "https://www.youtube.com/playlist?list=PL002"
-    assert window.table.item(0, app_module.BPM).text() == ""
+    assert window.table.item(0, app_module.BPM).text() == "…"  # every download is analysed
+    window.wait(lambda: not window.to_analyse)
+    assert window.table.item(0, app_module.BPM).text() == ""  # 0.2 s: no tempo
 
     mixxx = tmp_path / "mixxxdb.sqlite"
     make_mixxx(mixxx, [(path, 123.97, "Am"), ("/elsewhere.flac", 90.0, "C")])
@@ -960,3 +962,72 @@ def test_similar_tracks_from_a_file_of_any_format(window, kind):
     window.wait(lambda: window.tracks)
     assert len(window.tracks) == 25
     assert window.file_seed(str(make(window.music / f"own.{kind}", {"title": "own"}))) is None
+
+
+@pytest.mark.parametrize("kind", ["m4a", "opus", "mp3", "aiff", "flac"])
+def test_a_fresh_download_carries_artist_title_genre_bpm_and_key(window, tmp_path, monkeypatch, kind):
+    from ytcrate.library import MARK, own_mark, read_tags, video_id
+
+    meta = {
+        "00000000001": {"title": "Love in the Sky", "track": "Love in the Sky",
+                        "artist": "Laurent Perez Del Mar", "channel": "Laurent Perez del Mar - Topic"},
+        "00000000002": {"title": "Kerri Chandler - Rain (Extended Mix) [Official Video]", "channel": "Defected"},
+        "00000000003": {"title": "Midnight City (Official Music Video)", "channel": "M83VEVO"},
+    }
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    monkeypatch.setenv("FAKE_META", str(tmp_path / "meta.json"))
+    window.set_audio_format(kind)
+    rows = [yt.Track(vid, m["title"], playlist="p", index=n, genre="House")
+            for n, (vid, m) in enumerate(meta.items(), 1)]
+    window.index.set_analysed(rows[0].id, 123.97, "Am")  # "Find BPM and key" before the download
+    window.show_tracks(rows)
+    window.download(rows)
+    window.wait()
+    first = read_tags(window.music / "p" / f"00000000001.{kind}")  # tagged right away, no analysis
+    assert (first["artist"], first["title"], first["genre"]) == ("Laurent Perez Del Mar", "Love in the Sky", "House")
+    assert (first["bpm"], first["initialkey"]) == ("124" if kind == "m4a" else "123.97", "Am")
+    assert first["comment"] == "Love in the Sky https://www.youtube.com/watch?v=00000000001"
+    assert window.without_bpm(rows) == [] and {t.id for t in window.to_analyse} <= {rows[1].id, rows[2].id}
+    window.wait(lambda: not window.to_analyse)  # the others are analysed from their files
+    for vid, artist, title in [("00000000002", "Kerri Chandler", "Rain (Extended Mix)"),
+                               ("00000000003", "M83", "Midnight City")]:
+        path = window.music / "p" / f"{vid}.{kind}"
+        tags = read_tags(path)
+        assert (tags["artist"], tags["title"], tags["genre"]) == (artist, title, "House")
+        assert tags["initialkey"] == window.index.bpm_key(vid)[1] != ""  # 0.2 s: a key, no tempo
+        assert "bpm" not in tags and video_id(path) == vid
+        assert tags["comment"] == f"{meta[vid]['title']} https://www.youtube.com/watch?v={vid}"
+        assert own_mark(tags).keys() == {"artist", "title", "initialkey"} and MARK in tags
+
+
+def test_write_bpm_and_key_into_files_keeps_other_programs_values(window, tmp_path):
+    from ytcrate.library import own_mark, read_tags, set_tags
+
+    rows = tracks(3)
+    window.show_tracks(rows)
+    window.download(rows)
+    window.wait()
+    window.wait(lambda: not window.to_analyse)
+    paths = [window.library.path(t.id) for t in rows]
+    # Mixxx's values for the first, a key from Mixed In Key in the second, nothing known of the third
+    make_mixxx(tmp_path / "mixxxdb.sqlite", [(paths[0], 128.0, "F#m"), (paths[1], 120.0, "C")])
+    window.reload()
+    set_tags(paths[1], {"initialkey": "8B - Energy 7"})
+    window.index.db.execute("DELETE FROM analysed WHERE id = ?", (rows[2].id,))
+    set_tags(paths[2], {"initialkey": "", "ytcrate": ""})
+    window.set_key_notation("camelot")
+    entries = [a.text() for a in window.track_menu([0, 1, 2]).actions()]
+    assert "Write BPM and key into 3 files" in entries
+    assert window.write_bpm_key(rows) == 2
+    assert [read_tags(p).get("initialkey") for p in paths[:2]] == ["11A", "8B - Energy 7"]
+    assert [read_tags(p)["bpm"] for p in paths[:2]] == ["128", "120"]
+    assert "after their analysis" in window.statusBar().currentMessage()
+    window.wait(lambda: not window.to_analyse)
+    assert read_tags(paths[2])["initialkey"][-1] in "AB"  # analysed again, written as Camelot
+    assert window.key_notation == "camelot"
+    window.set_key_notation("nonsense")
+    assert window.key_notation == "name"
+    # the mark still names ytcrate's old key: what is there now is not ytcrate's, so it stays
+    assert own_mark(read_tags(paths[1]))["initialkey"] != read_tags(paths[1])["initialkey"]
+    window.write_bpm_key(rows[1:2])
+    assert read_tags(paths[1])["initialkey"] == "8B - Energy 7"
