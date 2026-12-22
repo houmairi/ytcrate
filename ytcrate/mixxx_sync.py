@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .crates import Entry, entries  # noqa: F401 (entries: part of this module's API)
 from .library import audio_info, read_tags, real_genre
 
 PREFIX = "ytcrate: "
@@ -40,15 +41,6 @@ class Error(Exception):
 class Running(Error):
     def __init__(self):
         super().__init__("Mixxx is running")
-
-
-@dataclass
-class Entry:
-    """A downloaded track of a crate: its file and what ytcrate knows about it."""
-    path: str
-    title: str = ""
-    artist: str = ""
-    duration: float | None = None
 
 
 @dataclass
@@ -77,16 +69,6 @@ def running() -> bool:
         return subprocess.run(["pgrep", "-x", PROCESS], capture_output=True).returncode != 1
     except OSError:
         return True
-
-
-def entries(crate, file_of=None) -> list[Entry]:
-    """The downloaded tracks of a crates.Crate in its order. file_of(video id) gives the file."""
-    found = []
-    for track in crate.tracks:
-        path = (file_of and file_of(track.id)) or crate.paths.get(track.id)
-        if path and os.path.isfile(path):
-            found.append(Entry(os.path.abspath(path), track.title, track.channel, track.duration))
-    return found
 
 
 def sync(

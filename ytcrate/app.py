@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, update, yt, ytdlp_fetch
+from . import crates, index, mix, mixxx_sync, rekordbox, update, yt, ytdlp_fetch
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
@@ -52,6 +52,22 @@ NO_JS_RUNTIME = (
 NOTATION_TIP = (
     "How BPM-and-key writing spells the key: Am (as Mixxx and Rekordbox show it) or the"
     " Camelot code 8A. Files already written keep theirs until written again"
+)
+DJ_SOFTWARE = {  # setting key -> (menu text, tooltip, on by default)
+    "mixxx": ("Mixxx", "Crates and playlists \"ytcrate: …\" in Mixxx's library, written while Mixxx is closed", True),
+    "rekordbox": ("Rekordbox (XML file)", f"Keeps <music folder>/{rekordbox.FILE_NAME} up to date for Rekordbox's"
+                  " \"rekordbox xml\" sidebar; Rekordbox's own database is never touched", False),
+}
+REKORDBOX_HOWTO = (
+    "<p>ytcrate keeps your crates in <b>{file}</b>, a rekordbox XML file. Rekordbox's own"
+    " database is never touched.</p><p>Once in Rekordbox (6 or 7):</p><ol>"
+    "<li>Preferences → View → Layout: tick <b>rekordbox xml</b>.</li>"
+    "<li>Preferences → Advanced → Database → rekordbox xml → Imported Library: choose the"
+    " file above.</li></ol><p>The crates are in the sidebar under rekordbox xml → ytcrate."
+    " After a change in ytcrate, right-click rekordbox xml and refresh it. Drag a playlist"
+    " into your collection or right-click it → Import Playlist to keep it.</p>"
+    "<p>Rekordbox can't play Opus files: choose M4A, MP3, FLAC or AIFF under Options → File"
+    " format.</p>"
 )
 COOKIES_TIP = (
     "yt-dlp reads YouTube's sign-in from this browser: needed for private playlists or when"
@@ -332,6 +348,7 @@ class Window(QMainWindow):
         self.mixxx = index.Mixxx(mixxx_db or index.MIXXX_DB)
         self.mixxx_running = mixxx_sync.running
         self.mixxx_pending = True  # crates not written into Mixxx's library yet
+        self.rekordbox_pending = True  # crates not written into the rekordbox XML yet
         # file -> the genre "Set genre…" overwrote, until Mixxx has the new one (kept across runs)
         self.replaced_genres: dict[str, str] = self._load_replaced()
         self.read_mixxx()
@@ -360,7 +377,7 @@ class Window(QMainWindow):
         self._build()
         self.setAcceptDrops(True)  # a file from Mixxx or ~/Music: its similar tracks
         self.load_crates()
-        self.sync_mixxx()
+        self.sync_dj()
         self.load_playlists()
 
     # ---- window ---------------------------------------------------------
@@ -422,6 +439,19 @@ class Window(QMainWindow):
             action.setToolTip(NOTATION_TIP)
             self.notation_actions.addAction(action)
         self.notation_actions.triggered.connect(lambda action: self.set_key_notation(action.data()))
+        self.dj_menu = menu.addMenu("DJ software")
+        self.dj_menu.setToolTipsVisible(True)
+        self.dj_menu.menuAction().setToolTip("Where your crates show up")
+        self.dj_actions = {}
+        for key, (name, tip, _) in DJ_SOFTWARE.items():
+            action = self.dj_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(self.dj_on(key))
+            action.setToolTip(tip)
+            action.toggled.connect(lambda on, key=key: self.set_dj(key, on))
+            self.dj_actions[key] = action
+        self.dj_menu.addSeparator()
+        self.dj_menu.addAction("How to see the crates in Rekordbox…", self.show_rekordbox_howto)
         menu.addAction("Reload playlists and music folder", self.reload)
         menu.addAction("Cancel waiting downloads and analyses", self.cancel_waiting)
         menu.addSeparator()
@@ -567,7 +597,9 @@ class Window(QMainWindow):
         self.mixxx_label = QLabel()
         self.statusBar().addPermanentWidget(self.mixxx_label)
         self.mixxx_timer = QTimer(self, interval=MIXXX_SYNC_MS)
-        self.mixxx_timer.timeout.connect(self.sync_mixxx)
+        self.mixxx_timer.timeout.connect(self.sync_dj)
+        self.rekordbox_label = QLabel()
+        self.statusBar().addPermanentWidget(self.rekordbox_label)
         self.restart_button = QPushButton("Updated: restart")
         self.restart_button.clicked.connect(self.restart_updated)
         self.restart_button.hide()
@@ -722,7 +754,7 @@ class Window(QMainWindow):
         return (
             "<h3>ytcrate</h3>"
             "<p>A crate and library manager for DJs: playlists, crates and BPM/key for your"
-            " tracks, synced into Mixxx. It uses yt-dlp to download.</p>"
+            " tracks, synced into Mixxx and Rekordbox. It uses yt-dlp to download.</p>"
             f"<p>{escape(LEGAL)}</p>"
             "<p>Everything runs on this computer: no server, no account, no telemetry.</p>"
             f"<p>{ytdlp}<br>JavaScript runtime for yt-dlp: {escape(runtime or 'none, ' + NO_JS_RUNTIME)}</p>"
@@ -778,6 +810,33 @@ class Window(QMainWindow):
         for action in self.notation_actions.actions():
             action.setChecked(action.data() == key)
         self.statusBar().showMessage(f"Keys in files from now on: {mix.NOTATIONS[key]}")
+
+    def dj_on(self, key: str) -> bool:
+        """Whether ytcrate writes its crates for this DJ program (a key of DJ_SOFTWARE)."""
+        return self.settings.value(f"dj_{key}", DJ_SOFTWARE[key][2], type=bool)
+
+    def set_dj(self, key: str, on: bool):
+        self.settings.setValue(f"dj_{key}", on)
+        self.dj_actions[key].setChecked(on)
+        name = DJ_SOFTWARE[key][0]
+        if on:
+            self.crates_changed()
+            where = f": {self.rekordbox_file}, see Options → DJ software" if key == "rekordbox" else ""
+            self.statusBar().showMessage(f"Crates go into {name}{where}")
+        else:
+            label = self.rekordbox_label if key == "rekordbox" else self.mixxx_label
+            label.setText("")
+            label.setToolTip("")
+            self.statusBar().showMessage(f"Crates no longer go into {name}")
+
+    @property
+    def rekordbox_file(self) -> Path:
+        return self.music / rekordbox.FILE_NAME
+
+    def show_rekordbox_howto(self):
+        QMessageBox.information(
+            self, "Crates in Rekordbox", REKORDBOX_HOWTO.format(file=escape(str(self.rekordbox_file)))
+        )
 
     def load_playlists(self):
         _kill(self.playlists_process)  # a reload while the last list is still coming
@@ -1131,17 +1190,56 @@ class Window(QMainWindow):
     # ---- crates in Mixxx -------------------------------------------------------
 
     def crates_changed(self):
-        """Write the crates into Mixxx soon: changes in a row (downloads) go in together."""
-        self.mixxx_pending = True
+        """Write the crates into the DJ programs soon: changes in a row (downloads) go in together."""
+        self.mixxx_pending = self.rekordbox_pending = True
         if not self.mixxx_timer.isActive():
             self.mixxx_timer.start()
+
+    def sync_dj(self) -> bool:
+        """Crates into every DJ program that is turned on; the timer retries what failed."""
+        written = self.sync_rekordbox()
+        written = self.sync_mixxx() and written
+        if not written:
+            self.mixxx_timer.start()
+        return written
+
+    def sync_rekordbox(self) -> bool:
+        """Crates into the rekordbox XML file, if Rekordbox is turned on (nothing written if not)."""
+        if not self.rekordbox_pending:
+            return True
+        if not self.dj_on("rekordbox"):
+            self.rekordbox_pending = False
+            return True
+        file = self.rekordbox_file
+        crate_list = [self.crates[name] for name in sorted(self.crates, key=str.lower)]
+        try:
+            changed = rekordbox.write_crates(
+                file, crate_list, self.library.path,
+                lambda entry: self.mixxx.get(entry.path) or self.index.bpm_key(entry.id),
+            )
+        except OSError as e:
+            self.rekordbox_label.setText("Rekordbox: crates not written")
+            self.rekordbox_label.setToolTip(f"{file}: {e}")
+            return False
+        self.rekordbox_pending = False
+        self.rekordbox_label.setText(f"Rekordbox: {len(crate_list)} crates")
+        self.rekordbox_label.setToolTip(
+            f"In {file}: in Rekordbox under rekordbox xml → {rekordbox.FOLDER} (refresh it after a"
+            " change). Options → DJ software → How to see the crates in Rekordbox…"
+        )
+        if changed:
+            self.statusBar().showMessage(f"Crates written into {file.name} for Rekordbox")
+        return True
 
     def sync_mixxx(self) -> bool:
         """Crates into Mixxx as "ytcrate: …" crates and playlists, only while Mixxx is closed.
 
-        While Mixxx runs the timer keeps trying, so they go in as soon as it is closed."""
-        if not self.mixxx_pending:
-            self.mixxx_timer.stop()
+        While Mixxx runs the timer keeps trying, so they go in as soon as it is closed.
+        Mixxx turned off under DJ software: its database is not touched."""
+        if not self.mixxx_pending or not self.dj_on("mixxx"):
+            self.mixxx_pending = False
+            if not self.rekordbox_pending:
+                self.mixxx_timer.stop()
             return True
         db = self.mixxx.db
         try:
@@ -1936,7 +2034,7 @@ class Window(QMainWindow):
             except RuntimeError:  # already deleted by Qt
                 pass
         shutil.rmtree(self.temp, ignore_errors=True)
-        self.sync_mixxx()  # Mixxx closed: the last changes go in now
+        self.sync_dj()  # Mixxx closed: the last changes go in now
         self.mixxx_timer.stop()
         self.index.close()
         super().closeEvent(event)
