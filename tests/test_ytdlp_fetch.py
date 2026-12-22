@@ -2,6 +2,7 @@
 import hashlib
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +10,7 @@ from ytcrate import ytdlp_fetch
 from ytcrate.ytdlp_fetch import Error
 
 NAME = "yt-dlp_linux"
+ROOT = Path(ytdlp_fetch.__file__).resolve().parents[1]
 
 
 def release(folder, content=b"#!/bin/sh\necho 2026.12.12\n", listed=None, name=NAME):
@@ -107,7 +109,7 @@ def test_command_line(tmp_path, monkeypatch):
     releases = release(tmp_path / "releases", name=ytdlp_fetch.asset())
     run = subprocess.run(
         [sys.executable, "-m", "ytcrate.ytdlp_fetch", str(tmp_path / "bin"), releases],
-        capture_output=True, text=True, cwd=ytdlp_fetch.__file__.rsplit("/ytcrate/", 1)[0],
+        capture_output=True, text=True, cwd=ROOT,
     )
     assert run.returncode == 0, run.stderr
     lines = run.stdout.splitlines()
@@ -115,6 +117,6 @@ def test_command_line(tmp_path, monkeypatch):
     assert lines[-1] == f"{ytdlp_fetch.DONE}{tmp_path / 'bin' / ytdlp_fetch.binary_name()}"
     failed = subprocess.run(
         [sys.executable, "-m", "ytcrate.ytdlp_fetch", str(tmp_path / "bin"), (tmp_path / "x").as_uri() + "/"],
-        capture_output=True, text=True, cwd=ytdlp_fetch.__file__.rsplit("/ytcrate/", 1)[0],
+        capture_output=True, text=True, cwd=ROOT,
     )
     assert failed.returncode == 1 and "failed" in failed.stderr and not failed.stdout

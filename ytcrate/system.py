@@ -45,10 +45,9 @@ def setup_path():
         folders.append(str(folder / "ffmpeg"))
     if MACOS:
         folders += ["/opt/homebrew/bin", "/usr/local/bin"]
-    path = os.environ.get("PATH", "").split(os.pathsep)
-    os.environ["PATH"] = os.pathsep.join(
-        [f for f in folders if f not in path and os.path.isdir(f)] + [p for p in path if p]
-    )
+    first = [f for f in folders if os.path.isdir(f)]
+    rest = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p not in first]
+    os.environ["PATH"] = os.pathsep.join(first + rest)
 
 
 def ssl_context() -> ssl.SSLContext | None:

@@ -1,5 +1,6 @@
 import pytest
 import json
+import os
 from pathlib import Path
 
 from ytcrate import yt, ytdlp_fetch
@@ -287,12 +288,13 @@ def test_ytdlp_is_looked_up_once(tmp_path, monkeypatch):
 
 
 def test_ytdlp_version_runs_it(tmp_path):
-    script = tmp_path / "yt-dlp"
-    script.write_text("#!/bin/sh\necho 2026.12.12\n")
+    windows = os.name == "nt"  # a batch file there, a shell script elsewhere
+    script = tmp_path / ("yt-dlp.cmd" if windows else "yt-dlp")
+    script.write_text("@echo 2026.12.12\n" if windows else "#!/bin/sh\necho 2026.12.12\n")
     script.chmod(0o755)
     assert yt.ytdlp_version(str(script)) == "2026.12.12"
     assert yt.ytdlp_version(str(tmp_path / "missing")) is None
-    script.write_text("#!/bin/sh\nexit 3\n")
+    script.write_text("@exit /b 3\n" if windows else "#!/bin/sh\nexit 3\n")
     assert yt.ytdlp_version(str(script)) is None
 
 

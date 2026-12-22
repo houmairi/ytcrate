@@ -1101,3 +1101,14 @@ def test_write_bpm_and_key_into_files_keeps_other_programs_values(window, tmp_pa
     assert own_mark(read_tags(paths[1]))["initialkey"] != read_tags(paths[1])["initialkey"]
     window.write_bpm_key(rows[1:2])
     assert read_tags(paths[1])["initialkey"] == "8B - Energy 7"
+
+
+def test_downloadable_app_has_no_git_updates(tmp_path, monkeypatch):
+    qt = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    (tmp_path / "music").mkdir()
+    window = make_window(qt, tmp_path)
+    window.start_updates()
+    assert window.update_process is None and not window.update_timer.isActive()
+    assert not window.auto_update.isVisible()
+    window.close()
