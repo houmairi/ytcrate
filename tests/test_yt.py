@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from ytcrate import yt
+from ytcrate import yt, ytdlp_fetch
 
 M, T = Path("/m"), Path("/t")
 
@@ -218,3 +218,78 @@ def test_cookie_browser_goes_into_every_command():
         assert args[args.index("--cookies-from-browser") + 1] == "brave"
         assert args.index("--cookies-from-browser") < args.index("--")
     assert "--cookies-from-browser" not in yt.audio_args(track) + yt.list_args(playlist.url)
+
+
+def _versions(table):
+    """version_of for find_ytdlp: path -> version, None (does not run) for unknown paths."""
+    return lambda path: table.get(path)
+
+
+def _own(folder, version=None, stamp=True):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / ytdlp_fetch.binary_name()
+    path.write_text("own")
+    if version and stamp:
+        path.with_name(path.name + ytdlp_fetch.VERSION_SUFFIX).write_text(version + "\n")
+    return str(path)
+
+
+def test_version_key():
+    assert yt.version_key("2026.12.12") > yt.version_key("2026.08.19")
+    assert yt.version_key("2026.08.19.232435") > yt.version_key("2026.08.19")
+    assert yt.version_key("2026.10.1") < yt.version_key("2026.10.10")
+
+
+def test_ytdlp_lookup_order(tmp_path):
+    folder = tmp_path / "bin"
+    # nothing anywhere
+    assert yt.find_ytdlp(folder, None, _versions({})) is None
+    assert yt.find_ytdlp(None, None, _versions({})) is None
+    # only the system's: used if it runs
+    found = yt.find_ytdlp(folder, "/usr/bin/yt-dlp", _versions({"/usr/bin/yt-dlp": "2026.08.19"}))
+    assert found == yt.Ytdlp("/usr/bin/yt-dlp", "2026.08.19", own=False)
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", _versions({})) is None  # broken
+    # own copy first; its version comes from the release it was fetched from, without running it
+    own = _own(folder, "2026.12.12")
+    found = yt.find_ytdlp(folder, None, _versions({}))
+    assert found == yt.Ytdlp(own, "2026.12.12", own=True)
+    older = _versions({"/usr/bin/yt-dlp": "2026.08.19"})
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", older).path == own
+    same = _versions({"/usr/bin/yt-dlp": "2026.12.12"})
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", same).path == own
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", _versions({})).path == own  # system one broken
+    # a newer system yt-dlp wins
+    newer = _versions({"/usr/bin/yt-dlp": "2026.12.12.010101"})
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", newer) == yt.Ytdlp("/usr/bin/yt-dlp", "2026.12.12.010101")
+
+
+def test_own_ytdlp_without_version_stamp(tmp_path):
+    folder = tmp_path / "bin"
+    own = _own(folder, "2026.01.01", stamp=False)
+    versions = {own: "2026.01.01", "/usr/bin/yt-dlp": "2026.08.19"}
+    assert yt.find_ytdlp(folder, None, _versions(versions)).version == "2026.01.01"  # asked it
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", _versions(versions)).path == "/usr/bin/yt-dlp"
+    # neither version known: keep the own one
+    assert yt.find_ytdlp(folder, "/usr/bin/yt-dlp", _versions({"/usr/bin/yt-dlp": ""})).path == own
+
+
+def test_ytdlp_is_looked_up_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(yt, "own_folder", tmp_path / "bin")
+    monkeypatch.setattr(yt, "_found", False)
+    monkeypatch.setattr(yt, "system_ytdlp", lambda: None)
+    assert yt.ytdlp_info() is None
+    assert yt.ytdlp() == "yt-dlp"  # fails to start: "yt-dlp not found"
+    own = _own(tmp_path / "bin", "2026.12.12")
+    assert yt.ytdlp() == "yt-dlp"  # cached until set up
+    assert yt.ytdlp_info(refresh=True).path == own
+    assert yt.ytdlp() == own
+
+
+def test_ytdlp_version_runs_it(tmp_path):
+    script = tmp_path / "yt-dlp"
+    script.write_text("#!/bin/sh\necho 2026.12.12\n")
+    script.chmod(0o755)
+    assert yt.ytdlp_version(str(script)) == "2026.12.12"
+    assert yt.ytdlp_version(str(tmp_path / "missing")) is None
+    script.write_text("#!/bin/sh\nexit 3\n")
+    assert yt.ytdlp_version(str(script)) is None

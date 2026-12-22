@@ -4,9 +4,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_plus, unquote
+
+from . import ytdlp_fetch
 
 # Browsers yt-dlp can take cookies from (--cookies-from-browser), as shown in the menu
 COOKIE_BROWSERS = {
@@ -108,14 +111,87 @@ class Track:
         )
 
 
+# ytcrate's own yt-dlp (see ytdlp_fetch) lives in this folder; the window sets it at start
+own_folder: Path | None = None
+_found: "Ytdlp | None | bool" = False  # False = not looked for yet
+
+
+@dataclass
+class Ytdlp:
+    path: str
+    version: str = ""  # "" = not known
+    own: bool = False  # the one ytcrate set up (in own_folder)
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """yt-dlp versions are dates: 2026.08.19, nightlies add a time (2026.08.19.232435)."""
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def ytdlp_version(path: str) -> str | None:
+    """`yt-dlp --version`, None if it does not run."""
+    try:
+        result = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = result.stdout.strip()
+    return out.splitlines()[-1] if result.returncode == 0 and out else None
+
+
+def own_ytdlp(folder: Path) -> Path:
+    return Path(folder) / ytdlp_fetch.binary_name()
+
+
+def system_ytdlp() -> str | None:
+    """A yt-dlp the user installed: on PATH, or pip's ~/.local/bin."""
+    path = shutil.which("yt-dlp") or os.path.expanduser("~/.local/bin/yt-dlp")
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
+def find_ytdlp(folder: Path | None, system: str | None = None, version_of=ytdlp_version) -> Ytdlp | None:
+    """The yt-dlp to run: ytcrate's own copy in folder first, the system's one if it is newer.
+
+    system: the user's yt-dlp (system_ytdlp()); None if nothing usable is there."""
+    own = None
+    if folder is not None and own_ytdlp(folder).is_file():
+        path = own_ytdlp(folder)
+        stamp = path.with_name(path.name + ytdlp_fetch.VERSION_SUFFIX)
+        version = stamp.read_text().strip() if stamp.is_file() else version_of(str(path)) or ""
+        own = Ytdlp(str(path), version, own=True)
+    other = None
+    if system:
+        version = version_of(system)
+        if version is not None:  # one that does not even tell its version is broken
+            other = Ytdlp(system, version)
+    if own and other:
+        newer = other.version and own.version and version_key(other.version) > version_key(own.version)
+        return other if newer else own
+    return own or other
+
+
+def ytdlp_info(refresh: bool = False) -> Ytdlp | None:
+    """The yt-dlp in use (looked for once; refresh=True after it was set up)."""
+    global _found
+    if refresh or _found is False:
+        _found = find_ytdlp(own_folder, system_ytdlp())
+    return _found or None
+
+
 def ytdlp() -> str:
-    return shutil.which("yt-dlp") or os.path.expanduser("~/.local/bin/yt-dlp")
+    found = ytdlp_info()
+    return found.path if found else "yt-dlp"  # not there: the process fails to start
+
+
+def js_runtime() -> str | None:
+    """The JavaScript runtime yt-dlp uses for YouTube ("deno" or "node"), None if there is none."""
+    return next((name for name in ("deno", "node") if shutil.which(name)), None)
 
 
 def _base(cookies: str = "") -> list[str]:
     """cookies: the browser to take YouTube's cookies from ("" = none)."""
     # IPv4: measured 1.6 s per track, over IPv6 11.8 s (2026-12-17)
     args = ["--ignore-config", "--no-update", "--force-ipv4"]
+    # yt-dlp needs a JavaScript runtime for YouTube; it only enables deno by default
     if shutil.which("node"):
         args += ["--js-runtimes", "node"]
     if cookies:

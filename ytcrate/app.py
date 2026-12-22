@@ -11,16 +11,16 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QByteArray, QItemSelectionModel, QMimeData, QProcess, QProcessEnvironment, QSettings, QSize,
-    Qt, QTimer, QUrl,
+    QStandardPaths, Qt, QTimer, QUrl,
 )
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter,
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, update, yt
+from . import crates, index, mix, mixxx_sync, update, yt, ytdlp_fetch
 from .library import Library, flac_tags, real_genre, video_id
 
 PARALLEL = 2
@@ -37,6 +37,16 @@ MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON 
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
 NO_CHANNEL = "Set your channel to see your playlists here"
+# First start and About box: the user's part (README, "Legal")
+LEGAL = (
+    "Only download what you have the right to (your own uploads, Creative Commons, free"
+    " downloads the artist offers, or with permission); YouTube's terms apply, and playing"
+    " tracks in public needs the usual licences (GEMA, AKM …)."
+)
+NO_YTDLP = "yt-dlp not found: Options → Set up yt-dlp…"
+NO_JS_RUNTIME = (
+    "yt-dlp needs Deno (deno.com) or Node.js (nodejs.org) for YouTube: install one of them"
+)
 COOKIES_TIP = (
     "yt-dlp reads YouTube's sign-in from this browser: needed for private playlists or when"
     " YouTube asks to sign in. Chrome (and Edge, Brave …) on Windows may refuse it"
@@ -193,6 +203,118 @@ class ChannelDialog(QDialog):
         super().accept()
 
 
+class YtdlpDialog(QDialog):
+    """Sets up yt-dlp: says what is downloaded from where, then fetches and checks it."""
+
+    releases = ytdlp_fetch.RELEASES  # tests point it at a local folder
+
+    def __init__(self, parent, folder: Path, missing: bool = True):
+        super().__init__(parent)
+        self.setWindowTitle("Set up yt-dlp")
+        self.folder = Path(folder)
+        self.process: QProcess | None = None
+        self.path: str | None = None  # the installed yt-dlp once done
+        name = ytdlp_fetch.asset()
+        if missing:
+            intro = "ytcrate uses yt-dlp to download, and none was found on this computer."
+        else:
+            intro = "ytcrate uses yt-dlp to download."
+        if name:
+            intro += (
+                f"<p>Download <b>{escape(name)}</b>, the standalone yt-dlp for this system, from its"
+                f" official releases at <a href='{ytdlp_fetch.PROJECT}/releases'>github.com/yt-dlp/yt-dlp</a>"
+                f" (about 25-40 MB)? Its SHA-256 checksum is checked against the release's"
+                f" {ytdlp_fetch.SUMS}, then it goes to<br><code>{escape(str(self.folder))}</code>.</p>"
+                "<p>yt-dlp is a separate free program with its own licences, not part of ytcrate."
+                " A newer yt-dlp you install yourself is used instead.</p>"
+            )
+        else:
+            intro += "<p>yt-dlp has no standalone binary for this system.</p>"
+        intro += f"<p>{self.manual_hint()}</p>"
+        if yt.js_runtime() is None:
+            intro += f"<p>{escape(NO_JS_RUNTIME)}.</p>"
+        self.text = QLabel(intro)
+        self.text.setWordWrap(True)
+        self.text.setOpenExternalLinks(True)
+        self.text.setMinimumWidth(460)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.hide()
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setOpenExternalLinks(True)
+        self.error.setStyleSheet(f"color: {RED.name()}")
+        self.error.hide()
+        self.buttons = QDialogButtonBox()
+        self.download = self.buttons.addButton("Download", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.download.setEnabled(bool(name))
+        self.download.clicked.connect(self.start)
+        self.close_button = self.buttons.addButton("Not now", QDialogButtonBox.ButtonRole.RejectRole)
+        self.close_button.clicked.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.text)
+        layout.addWidget(self.bar)
+        layout.addWidget(self.error)
+        layout.addWidget(self.buttons)
+
+    @staticmethod
+    def manual_hint() -> str:
+        return (
+            f"You can also install it yourself (<a href='{ytdlp_fetch.INSTALL_HELP}'>how</a>,"
+            " e.g. with pip or your package manager) and start ytcrate again."
+        )
+
+    def start(self):
+        self.error.hide()
+        self.download.setEnabled(False)
+        self.bar.setValue(0)
+        self.bar.show()
+        process = self.process = QProcess(self)
+        process.setWorkingDirectory(str(update.ROOT))
+
+        def read():
+            while process.canReadLine():
+                line = bytes(process.readLine()).decode("utf-8", "replace").strip()
+                if line.startswith(ytdlp_fetch.PROGRESS):
+                    self.bar.setValue(int(line[len(ytdlp_fetch.PROGRESS):].rstrip("%") or 0))
+                elif line.startswith(ytdlp_fetch.DONE):
+                    self.path = line[len(ytdlp_fetch.DONE):]
+
+        def finished(*_):
+            read()
+            err = bytes(process.readAllStandardError()).decode("utf-8", "replace").strip()
+            self.process = None
+            process.deleteLater()
+            if self.path and process.exitCode() == 0:
+                yt.ytdlp_info(refresh=True)
+                self.accept()
+            else:
+                self.failed(err.splitlines()[-1] if err else "the download stopped")
+
+        process.readyReadStandardOutput.connect(read)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(
+            lambda e: e == QProcess.ProcessError.FailedToStart and finished()
+        )
+        process.start(sys.executable, ["-m", "ytcrate.ytdlp_fetch", str(self.folder), self.releases])
+
+    def failed(self, message: str):
+        self.bar.hide()
+        self.error.setText(
+            f"yt-dlp could not be set up: {escape(message)}<br>Try again later, or install it"
+            f" yourself (<a href='{ytdlp_fetch.INSTALL_HELP}'>how</a>)."
+        )
+        self.error.show()
+        self.download.setText("Try again")
+        self.download.setEnabled(True)
+
+    def reject(self):
+        if self.process is not None:
+            _kill(self.process)
+            self.process = None
+        super().reject()
+
+
 class Window(QMainWindow):
     def __init__(self, music: Path, settings: QSettings, mixxx_db: Path | None = None):
         super().__init__()
@@ -276,6 +398,9 @@ class Window(QMainWindow):
         self.auto_update.toggled.connect(lambda on: self.settings.setValue("auto_update", on))
         menu.addAction(self.auto_update)
         menu.addAction("Check for updates now", self.check_updates)
+        menu.addAction("Set up yt-dlp…", lambda: self.setup_ytdlp(missing=False))
+        menu.addSeparator()
+        menu.addAction("About ytcrate…", self.show_about)
         menu_button.setMenu(menu)
         bar.addWidget(menu_button)
         self.addToolBar(bar)
@@ -491,7 +616,7 @@ class Window(QMainWindow):
 
         process.finished.connect(finished)
         process.errorOccurred.connect(
-            lambda e: e == QProcess.ProcessError.FailedToStart and failed("yt-dlp not found")
+            lambda e: e == QProcess.ProcessError.FailedToStart and failed(NO_YTDLP)
         )
         process.start(yt.ytdlp(), args)
         return process
@@ -529,6 +654,55 @@ class Window(QMainWindow):
             self.set_channel(dialog.url)
         elif first:  # closed: asked once all the same, like Skip
             self.set_channel("")
+
+    def first_start(self):
+        """Once the window shows: set up yt-dlp if there is none, ask for the channel once."""
+        if yt.ytdlp_info() is None:
+            self.setup_ytdlp()
+        elif yt.js_runtime() is None:
+            self.statusBar().showMessage(NO_JS_RUNTIME)
+        if not self.channel_asked():  # once: an own channel, or skip it
+            self.ask_channel(first=True)
+
+    def setup_ytdlp(self, missing: bool = True) -> bool:
+        """The yt-dlp setup dialog; True if yt-dlp was installed."""
+        dialog = YtdlpDialog(self, yt.own_folder or ytdlp_folder(), missing)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            if yt.ytdlp_info() is None:
+                self.statusBar().showMessage(NO_YTDLP)
+            return False
+        found = yt.ytdlp_info()
+        self.statusBar().showMessage(
+            f"yt-dlp {found.version if found else ''} is set up"
+            + ("" if yt.js_runtime() else f"; {NO_JS_RUNTIME}")
+        )
+        self.load_playlists()
+        return True
+
+    def about_text(self) -> str:
+        found = yt.ytdlp_info()
+        if found:
+            where = "set up by ytcrate" if found.own else "installed on this computer"
+            ytdlp = f"yt-dlp {escape(found.version or '(version unknown)')}, {where}: {escape(found.path)}"
+        else:
+            ytdlp = escape(NO_YTDLP)
+        runtime = yt.js_runtime()
+        return (
+            "<h3>ytcrate</h3>"
+            "<p>A crate and library manager for DJs: playlists, crates and BPM/key for your"
+            " tracks, synced into Mixxx. It uses yt-dlp to download.</p>"
+            f"<p>{escape(LEGAL)}</p>"
+            "<p>Everything runs on this computer: no server, no account, no telemetry.</p>"
+            f"<p>{ytdlp}<br>JavaScript runtime for yt-dlp: {escape(runtime or 'none, ' + NO_JS_RUNTIME)}</p>"
+            "<p>Free software under the GNU General Public License, version 3 or later, with"
+            " no warranty. Source: <a href='https://github.com/houmairi/ytcrate'>"
+            "github.com/houmairi/ytcrate</a></p>"
+        )
+
+    def show_about(self):
+        box = QMessageBox(QMessageBox.Icon.NoIcon, "About ytcrate", self.about_text(), parent=self)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.exec()
 
     @property
     def cookie_browser(self) -> str:
@@ -1663,6 +1837,27 @@ def sync_mixxx(music: Path, db: Path = index.MIXXX_DB) -> int:
     return 0
 
 
+def ytdlp_folder() -> Path:
+    """Where ytcrate puts the yt-dlp it sets up (its data folder; needs the app name set)."""
+    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / "bin"
+
+
+def legal_notice(settings: QSettings, parent=None) -> bool:
+    """At the first start: the user's part in one sentence. False if they quit instead."""
+    if settings.value("legal_understood", False, type=bool):
+        return True
+    box = QMessageBox(QMessageBox.Icon.Information, "ytcrate", LEGAL, parent=parent)
+    understood = box.addButton("I understand", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Quit", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(understood)
+    box.exec()
+    if box.clickedButton() is not understood:
+        return False
+    settings.setValue("legal_understood", True)
+    settings.sync()
+    return True
+
+
 def main():
     args = sys.argv[1:]
     only_sync = "--sync-mixxx" in args
@@ -1675,10 +1870,13 @@ def main():
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ytcrate")
     app.setDesktopFileName("ytcrate")
-    window = Window(music, QSettings("ytcrate", "ytcrate"))
+    settings = QSettings("ytcrate", "ytcrate")
+    if not legal_notice(settings):
+        sys.exit(0)
+    yt.own_folder = ytdlp_folder()
+    window = Window(music, settings)
     window.show()
-    if not window.channel_asked():  # once: an own channel, or skip it
-        QTimer.singleShot(0, lambda: window.ask_channel(first=True))
+    QTimer.singleShot(0, window.first_start)
     window.start_updates()
     code = app.exec()
     if window.restart:

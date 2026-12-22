@@ -1,8 +1,10 @@
 # ytcrate
 
-Search YouTube, your own playlists, playlists by genre and tracks similar to a
-song, collect them in crates, download with a double-click, drag the track onto
-a Mixxx deck.
+A crate and library manager for DJs. It keeps your YouTube playlists, playlists
+curated by others and your own set lists (crates) in one place, finds BPM and
+key, tags genres and puts the crates into Mixxx. It uses
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) to download; see [Legal](#legal)
+for what you may download.
 
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
@@ -10,8 +12,22 @@ a Mixxx deck.
     python3 -m ytcrate.update   # only update ytcrate
     python3 -m pytest       # tests
 
-Needs PySide6, yt-dlp and ffmpeg, and numpy for "Find BPM and key". Node is used by
-yt-dlp if present.
+Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
+
+- **yt-dlp** is not part of ytcrate. If none is found at the first start,
+  ytcrate offers to download it: the standalone binary for your system
+  (`yt-dlp.exe`, `yt-dlp_macos`, `yt-dlp_linux`) from yt-dlp's official
+  releases on [GitHub](https://github.com/yt-dlp/yt-dlp/releases), checked
+  against the release's `SHA2-256SUMS`, into ytcrate's data folder
+  (`~/.local/share/ytcrate/bin/` on Linux). Nothing is downloaded before you
+  confirm; Options → "Set up yt-dlp…" does it again later. A yt-dlp you
+  installed yourself ([how](https://github.com/yt-dlp/yt-dlp/wiki/Installation))
+  is used when there is none from ytcrate or when yours is newer.
+- yt-dlp needs a **JavaScript runtime** for YouTube: [Deno](https://deno.com)
+  or [Node.js](https://nodejs.org). ytcrate says so when neither is installed.
+- Everything runs on your computer: no server, no account, no telemetry. ytcrate
+  only talks to YouTube (through yt-dlp), to GitHub for its own updates and,
+  once you confirm, for yt-dlp.
 
 - **My playlists** are the playlists of your own YouTube channel. At the first
   start ytcrate asks for it once: its `@handle` (e.g. `@Roktoru`), a link to the
@@ -110,3 +126,29 @@ yt-dlp if present.
   old one stays. Nothing is installed while the checkout is on another branch or
   has changed files or own commits; the status bar says so. Options: "Update
   automatically" (on by default) and "Check for updates now".
+
+## Legal
+
+This is not legal advice.
+
+- **You are responsible** for having the right to download what you download
+  with ytcrate: your own uploads, Creative Commons music, free downloads the
+  artist offers, or tracks you have permission for. At the first start ytcrate
+  asks you to confirm this ("I understand"); the About box (Options) says it too.
+- **YouTube's terms** apply to what you do on YouTube, also through ytcrate and
+  yt-dlp. They do not allow downloading unless YouTube shows a download button
+  or the rights holder allows it.
+- **Playing tracks in public** (clubs, bars, streams, events) needs the usual
+  licences from the collecting society where you play (e.g. GEMA in Germany,
+  AKM in Austria, SUISA in Switzerland, PRS in the UK).
+- **No warranty**: ytcrate comes without any warranty and without liability of
+  its authors, as the GPL says (sections 15 and 16).
+- ytcrate contains no yt-dlp code. yt-dlp is a separate program under its own
+  licences (Unlicense for yt-dlp itself), downloaded from its own project
+  when you ask for it.
+
+## Licence
+
+ytcrate is free software under the GNU General Public License, version 3 or (at
+your option) any later version: see [LICENSE](LICENSE). `ytcrate/analyse.py` is
+a port of GPL v2-or-later code from Mixxx and qm-dsp.
