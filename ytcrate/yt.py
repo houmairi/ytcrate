@@ -6,9 +6,13 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
 
-CHANNEL = "https://www.youtube.com/@Roktoru/playlists"
+# Browsers yt-dlp can take cookies from (--cookies-from-browser), as shown in the menu
+COOKIE_BROWSERS = {
+    "firefox": "Firefox", "chrome": "Chrome", "chromium": "Chromium", "edge": "Edge",
+    "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi", "safari": "Safari",
+}
 SEARCH_FOLDER = "YouTube"
 SEARCH_RESULTS = 30
 # Playlists of other channels (genre browser): own folder, no archive.txt
@@ -108,16 +112,46 @@ def ytdlp() -> str:
     return shutil.which("yt-dlp") or os.path.expanduser("~/.local/bin/yt-dlp")
 
 
-def _base() -> list[str]:
+def _base(cookies: str = "") -> list[str]:
+    """cookies: the browser to take YouTube's cookies from ("" = none)."""
     # IPv4: measured 1.6 s per track, over IPv6 11.8 s (2026-12-17)
     args = ["--ignore-config", "--no-update", "--force-ipv4"]
     if shutil.which("node"):
         args += ["--js-runtimes", "node"]
+    if cookies:
+        args += ["--cookies-from-browser", cookies]
     return args
 
 
-def list_args(url: str) -> list[str]:
-    return [*_base(), "--flat-playlist", "-J", "--", url]
+_HANDLE = re.compile(r"@?([\w.\-·]+)")
+_CHANNEL_LINK = re.compile(
+    r"(?:https?://)?(?:(?:www|m|music)\.)?youtube\.com/"
+    r"(@[^/?#]+|(?:channel|c|user)/[^/?#]+)(?:[/?#]\S*)?",
+    re.IGNORECASE,
+)
+
+
+def channel_url(text: str) -> str | None:
+    """The playlists page of a channel given as @handle, channel link or its playlists link.
+
+    "" for an empty text (no channel), None if it is not a channel."""
+    text = unquote(text.strip())
+    if not text:
+        return ""
+    if match := _HANDLE.fullmatch(text):
+        return f"https://www.youtube.com/@{match[1]}/playlists"
+    if match := _CHANNEL_LINK.fullmatch(text):
+        return f"https://www.youtube.com/{match[1]}/playlists"
+    return None
+
+
+def channel_name(url: str) -> str:
+    """"@handle" (or the channel path) of a stored channel_url."""
+    return url.removeprefix("https://www.youtube.com/").removesuffix("/playlists")
+
+
+def list_args(url: str, cookies: str = "") -> list[str]:
+    return [*_base(cookies), "--flat-playlist", "-J", "--", url]
 
 
 def search_url(text: str) -> str:
@@ -160,9 +194,9 @@ def genre_url(query: str) -> str:
     return f"https://www.youtube.com/results?search_query={quote_plus(query)}&sp={PLAYLIST_FILTER}"
 
 
-def genre_args(query: str) -> list[str]:
+def genre_args(query: str, cookies: str = "") -> list[str]:
     # Without a limit yt-dlp keeps paging through the results
-    return [*_base(), "--flat-playlist", "-J", "-I", f":{GENRE_RESULTS}", "--", genre_url(query)]
+    return [*_base(cookies), "--flat-playlist", "-J", "-I", f":{GENRE_RESULTS}", "--", genre_url(query)]
 
 
 def parse_genre_playlists(output: str) -> list[Playlist]:
@@ -186,9 +220,9 @@ def radio_url(vid: str) -> str:
     return f"https://www.youtube.com/watch?v={vid}&list=RD{vid}"
 
 
-def radio_args(vid: str) -> list[str]:
+def radio_args(vid: str, cookies: str = "") -> list[str]:
     # A mix is endless: unlimited, yt-dlp pages through ~600 entries (22 s); 40 take 2 s
-    return [*_base(), "--flat-playlist", "-J", "-I", f":{RADIO_FETCH}", "--", radio_url(vid)]
+    return [*_base(cookies), "--flat-playlist", "-J", "-I", f":{RADIO_FETCH}", "--", radio_url(vid)]
 
 
 def _same_title(a: str, b: str) -> bool:
@@ -236,10 +270,10 @@ def mix_radio(seed: Track, mixes: list[list[Track]], size: int = RADIO_SIZE) -> 
     return picked
 
 
-def count_args(playlists: list[Playlist]) -> list[str]:
+def count_args(playlists: list[Playlist], cookies: str = "") -> list[str]:
     """Track counts: the playlist search does not report them, -I 0 loads only the header."""
     return [
-        *_base(), "--flat-playlist", "-I", "0", "--ignore-errors",
+        *_base(cookies), "--flat-playlist", "-I", "0", "--ignore-errors",
         *("-O", f"playlist:{COUNT}%(id)s %(playlist_count)s"),
         "--", *(p.url for p in playlists),
     ]
@@ -293,10 +327,10 @@ def uses_archive(track: Track) -> bool:
 
 
 def download_args(
-    track: Track, music: Path, temp: Path, archived: bool, cookies: bool = False
+    track: Track, music: Path, temp: Path, archived: bool, cookies: str = ""
 ) -> list[str]:
     args = [
-        *_base(),
+        *_base(cookies),
         *("-f", "ba", "-x", "--audio-format", "flac"),
         *("--embed-thumbnail", "--embed-metadata", "--no-playlist"),
         # Built in temp and moved when complete: no half files in the library
@@ -312,17 +346,12 @@ def download_args(
     # gone, yt-dlp would skip it: leave it out.
     if uses_archive(track) and not archived:
         args += ["--download-archive", str(Path(music) / "archive.txt")]
-    if cookies:
-        args += ["--cookies-from-browser", "firefox"]
     return [*args, "--", track.url]
 
 
-def audio_args(track: Track, cookies: bool = False) -> list[str]:
+def audio_args(track: Track, cookies: str = "") -> list[str]:
     """The audio a download would get, as it is, to stdout."""
-    args = [*_base(), "-q", "-f", "ba", "--no-playlist", "-o", "-"]
-    if cookies:
-        args += ["--cookies-from-browser", "firefox"]
-    return [*args, "--", track.url]
+    return [*_base(cookies), "-q", "-f", "ba", "--no-playlist", "-o", "-", "--", track.url]
 
 
 def parse_line(line: str) -> tuple[str, object] | None:
