@@ -22,5 +22,5 @@ and any DJ software as the player (Mixxx first, then Rekordbox and others).
 | 14 | [The app updates itself from main](14-app-updates.md) | 13 |
 | 15 | [More DJ software: Serato, Traktor, Engine DJ, VirtualDJ (later)](15-more-dj-software.md) | 12 |
 
-1-6, 8, 9 and 10 are done. Next, for DJs on any software: 11 (tags are
-written per format through mutagen), then 12, 13, 14; 15 and 7 later.
+1-6 and 8-13 are done (13: the app files are built as workflow artifacts).
+Next: 14 (publish them as releases, updates); 15 and 7 later.
