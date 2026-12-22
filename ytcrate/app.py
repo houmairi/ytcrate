@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import deque
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, rekordbox, update, yt, ytdlp_fetch
+from . import crates, index, mix, mixxx_sync, rekordbox, system, update, yt, ytdlp_fetch
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
@@ -318,7 +319,8 @@ class YtdlpDialog(QDialog):
         process.errorOccurred.connect(
             lambda e: e == QProcess.ProcessError.FailedToStart and finished()
         )
-        process.start(sys.executable, ["-m", "ytcrate.ytdlp_fetch", str(self.folder), self.releases])
+        program, *args = system.helper("ytdlp_fetch", str(self.folder), self.releases)
+        process.start(program, args)
 
     def failed(self, message: str):
         self.bar.hide()
@@ -459,7 +461,10 @@ class Window(QMainWindow):
         self.auto_update.setChecked(self.settings.value("auto_update", True, type=bool))
         self.auto_update.toggled.connect(lambda on: self.settings.setValue("auto_update", on))
         menu.addAction(self.auto_update)
-        menu.addAction("Check for updates now", self.check_updates)
+        check = menu.addAction("Check for updates now", self.check_updates)
+        # The downloadable app is not a git checkout: a new version is a new download
+        self.auto_update.setVisible(not system.frozen())
+        check.setVisible(not system.frozen())
         menu.addAction("Set up yt-dlp…", lambda: self.setup_ytdlp(missing=False))
         menu.addSeparator()
         menu.addAction("About ytcrate…", self.show_about)
@@ -613,6 +618,8 @@ class Window(QMainWindow):
 
     def start_updates(self):
         """Called by main() only, so that a window in a test never updates the checkout."""
+        if system.frozen():
+            return
         self.update_timer.start()
         self.auto_check()
 
@@ -682,7 +689,8 @@ class Window(QMainWindow):
         process.errorOccurred.connect(
             lambda e: e == QProcess.ProcessError.FailedToStart and failed(NO_YTDLP)
         )
-        process.start(yt.ytdlp(), args)
+        program, *first = yt.ytdlp_command()
+        process.start(program, [*first, *args])
         return process
 
     # ---- settings --------------------------------------------------------
@@ -1400,7 +1408,8 @@ class Window(QMainWindow):
             lambda e: e == QProcess.ProcessError.FailedToStart and finished()
         )
         self.count_processes.append(process)
-        process.start(yt.ytdlp(), yt.count_args(playlists, self.cookie_browser))
+        program, *first = yt.ytdlp_command()
+        process.start(program, [*first, *yt.count_args(playlists, self.cookie_browser)])
 
     def open_genre_playlist(self, row):
         if row >= len(self.genre_playlists):
@@ -1941,7 +1950,8 @@ class Window(QMainWindow):
         )
         archived = track.id in self.library.archived
         args = yt.download_args(track, self.music, self.temp, archived, self.cookie_browser, self.audio_format)
-        process.start(yt.ytdlp(), args)
+        program, *first = yt.ytdlp_command()
+        process.start(program, [*first, *args])
 
     def _retry(self, track, attempt):
         self.running[track.id] = None  # keeps its place while waiting
@@ -2000,8 +2010,9 @@ class Window(QMainWindow):
 
         process.finished.connect(finished)
         process.setWorkingDirectory(str(update.ROOT))
-        source = [path] if path else [yt.ytdlp(), *yt.audio_args(track, self.cookie_browser)]
-        process.start(sys.executable, ["-m", "ytcrate.analyse", *source])
+        source = [path] if path else [*yt.ytdlp_command(), *yt.audio_args(track, self.cookie_browser)]
+        program, *args = system.helper("analyse", *source)
+        process.start(program, args)
 
     def _write_analysed(self, track, values):
         """BPM and key an analysis found go into the track's file, if it has one by now."""
@@ -2094,8 +2105,9 @@ def legal_notice(settings: QSettings, parent=None) -> bool:
     return True
 
 
-def main():
-    args = sys.argv[1:]
+def main(args: list[str] | None = None):
+    args = [a for a in (sys.argv[1:] if args is None else args) if not a.startswith("-psn_")]  # old macOS
+    system.setup_path()
     only_sync = "--sync-mixxx" in args
     args = [a for a in args if a != "--sync-mixxx"]
     music = Path(args[0]).expanduser() if args else Path.home() / "Music"
@@ -2117,6 +2129,9 @@ def main():
     code = app.exec()
     if window.restart:
         window.settings.sync()  # exec skips the destructors that would write them
-        launcher = str(update.ROOT / "ytcrate.sh")
-        os.execv(launcher, [launcher, str(music.resolve())])
+        command = system.restart_command(update.ROOT, [str(music.resolve())])
+        if system.WINDOWS:  # no exec there: a new process, this one ends
+            subprocess.Popen(command, cwd=update.ROOT)
+        else:
+            os.execv(command[0], command)
     sys.exit(code)

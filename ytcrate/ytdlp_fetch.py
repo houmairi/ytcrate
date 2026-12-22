@@ -5,7 +5,7 @@ ytcrate contains no yt-dlp. When none is found, the window asks the user and the
 https://github.com/yt-dlp/yt-dlp/releases/latest, checks it against the release's
 SHA2-256SUMS and puts it into FOLDER (ytcrate's data folder). Output lines:
 "ytcrate-progress N%" while downloading, then "ytcrate-ytdlp PATH" when done; on failure a
-message on stderr and exit code 1. No Qt in here, and nothing but the standard library.
+message on stderr and exit code 1. No Qt in here, and nothing but the standard library (and certifi in the app).
 """
 
 import hashlib
@@ -15,6 +15,8 @@ import re
 import sys
 import urllib.request
 from pathlib import Path
+
+from .system import ssl_context
 
 PROJECT = "https://github.com/yt-dlp/yt-dlp"
 RELEASES = f"{PROJECT}/releases/latest/download/"
@@ -103,7 +105,11 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
 
 def _open(url: str, redirects: _Redirects | None = None):
     request = urllib.request.Request(url, headers={"User-Agent": "ytcrate"})
-    opener = urllib.request.build_opener(*([redirects] if redirects else []))
+    handlers = [redirects] if redirects else []
+    context = ssl_context()
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    opener = urllib.request.build_opener(*handlers)
     return opener.open(request, timeout=TIMEOUT)
 
 

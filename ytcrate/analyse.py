@@ -1,6 +1,6 @@
 """BPM and key of a track, computed the way Mixxx 2.5 does it. No Qt in here.
 
-`python3 -m ytcrate.analyse FILE` or `… analyse COMMAND ARGS` (a command that writes the audio
+`python3 -m ytcrate.analyse FILE` or `… analyse COMMAND ARGS` (`ytcrate --analyse …` in the app) (a command that writes the audio
 to its output, e.g. yt-dlp) prints {"bpm": …, "key": …}. The window runs it as a process of its
 own, so only this module needs numpy.
 
@@ -19,17 +19,19 @@ import sys
 
 import numpy as np
 
+from .system import no_window
+
 RATE = 48000  # YouTube's Opus audio; Mixxx analyses at the rate of the file
 KEYS = "C Db D Eb E F F# G Ab A Bb B Cm C#m Dm Ebm Em Fm F#m Gm G#m Am Bbm Bm".split()
 
 
 def decode(source: list[str]) -> np.ndarray:
     """Mono samples of a file, or of what a command writes to its output."""
-    fetch = None if len(source) == 1 else subprocess.Popen(source, stdout=subprocess.PIPE)
+    fetch = None if len(source) == 1 else subprocess.Popen(source, stdout=subprocess.PIPE, **no_window())
     name = "pipe:0" if fetch else os.path.abspath(source[0])
     result = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", name, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
-        stdin=fetch.stdout if fetch else subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stdin=fetch.stdout if fetch else subprocess.DEVNULL, stdout=subprocess.PIPE, **no_window(),
     )
     if fetch:
         fetch.stdout.close()
@@ -305,6 +307,10 @@ def find_key(x: np.ndarray, rate: int = RATE) -> str:
     return KEYS[int(seconds.argmax())]
 
 
+def main(argv: list[str]):
+    audio = decode(argv)
+    print(json.dumps({"bpm": find_bpm(audio), "key": find_key(audio)}), flush=True)
+
+
 if __name__ == "__main__":
-    audio = decode(sys.argv[1:])
-    print(json.dumps({"bpm": find_bpm(audio), "key": find_key(audio)}))
+    main(sys.argv[1:])

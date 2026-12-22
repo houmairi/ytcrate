@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -22,7 +23,8 @@ DENIED = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
 @pytest.fixture
 def window(tmp_path, monkeypatch):
     qt = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(yt, "ytdlp", lambda: str(Path(__file__).with_name("fake_ytdlp.py")))
+    fake = str(Path(__file__).with_name("fake_ytdlp.py"))
+    monkeypatch.setattr(yt, "ytdlp_command", lambda: [sys.executable, fake])
     monkeypatch.setattr(app_module, "BULK_PAUSE_MS", 10)
     monkeypatch.setattr(app_module, "RETRY_PAUSE_MS", 10)
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "calls.jsonl"))
@@ -121,7 +123,7 @@ def test_search_tracks_have_no_bulk_button_and_stay_out_of_the_archive(window):
 
 
 def test_missing_yt_dlp_is_reported(window, monkeypatch):
-    monkeypatch.setattr(yt, "ytdlp", lambda: "/nonexistent/yt-dlp")
+    monkeypatch.setattr(yt, "ytdlp_command", lambda: ["/nonexistent/yt-dlp"])
     window.show_tracks(tracks(1))
     window.activate(0)
     window.wait()
