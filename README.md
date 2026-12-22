@@ -186,6 +186,17 @@ The app files are built by PyInstaller (`packaging/`, see
   Rekordbox yet* (the file follows Rekordbox's documented XML format).
   "DJ software" → "Mixxx" (on by default) turns the Mixxx crates off: then
   nothing is written into Mixxx's database.
+- **Other DJ programs** get the crates through the files above (*not checked
+  by hand yet*; see `issues/15-more-dj-software.md`):
+  - **Engine DJ**: turn on the Rekordbox XML file, then in Engine DJ's
+    rekordbox library pick `ytcrate-rekordbox.xml` and right-click a playlist →
+    "Import as Playlist". After a change, delete the imported playlists and
+    import again. ytcrate never writes Engine DJ's database.
+  - **VirtualDJ**: add `~/Music/Playlists` as a favourite folder; the crates'
+    M3U files show up in it.
+  - **djay Pro**: drag a crate's M3U file into Apple Music, then the playlist
+    into djay.
+  - **Serato** and **Traktor**: planned (`.crate` files, a playlist NML file).
 - **Genre tag**: a track from a genre playlist (or a followed playlist found
   under a genre, or a crate entry from one) gets that genre in its genre tag
   when it is downloaded. Right-click files, "Set genre…" for several at
