@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_plus, unquote
@@ -502,6 +503,35 @@ def parse_line(line: str) -> tuple[str, object] | None:
 def worth_retrying(stderr: str) -> bool:
     """YouTube answers about 1 in 10 downloads with a random 403; a new try works."""
     return "HTTP Error 403" in stderr or "timed out" in stderr
+
+
+# What yt-dlp says when YouTube has changed and it needs an update
+OUTDATED = (
+    "yt-dlp -U", "Unable to extract", "nsig extraction failed", "Signature extraction failed",
+    "Some formats may be missing", "Requested format is not available",
+)
+UPDATE_HINT = (
+    "update it the way it was installed (yt-dlp -U, pip install -U yt-dlp, winget upgrade yt-dlp,"
+    " brew upgrade yt-dlp) or let ytcrate set up its own (Options → Set up yt-dlp…)"
+)
+CHECK_DAYS = 3  # ytcrate's own yt-dlp: look for a new one at start when the last look is older
+
+
+def looks_outdated(stderr: str) -> bool:
+    """A failure that a newer yt-dlp may not have."""
+    return any(text in stderr for text in OUTDATED)
+
+
+def check_due(found: "Ytdlp | None", now: float | None = None, days: float = CHECK_DAYS) -> bool:
+    """Time to look for a newer release of ytcrate's own yt-dlp (never for the user's own)."""
+    if found is None or not found.own:
+        return False
+    stamp = ytdlp_fetch.version_file(Path(found.path))
+    try:
+        age = (time.time() if now is None else now) - stamp.stat().st_mtime
+    except OSError:
+        return True
+    return age > days * 24 * 60 * 60
 
 
 def error_text(stderr: str) -> str:
