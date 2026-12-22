@@ -6,6 +6,50 @@ key, tags genres and puts the crates into Mixxx and Rekordbox. It uses
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) to download; see [Legal](#legal)
 for what you may download.
 
+## Download
+
+One file for Windows, macOS and Linux, with everything inside (Python, Qt,
+ffmpeg); no installation of anything else. yt-dlp is not inside: at the first
+start ytcrate offers to download it (see below). yt-dlp also needs
+[Deno](https://deno.com) or [Node.js](https://nodejs.org) for YouTube; ytcrate
+says so when neither is installed.
+
+The files come from the [releases](https://github.com/houmairi/ytcrate/releases).
+Until the first release is out, the newest build is on the
+[Actions](https://github.com/houmairi/ytcrate/actions/workflows/build.yml) tab:
+the newest green run on `main` → Artifacts (needs a GitHub login).
+
+**ytcrate is not signed** (signing costs money every year), so Windows and macOS
+warn before the first start. This is what to do once:
+
+- **Windows 10/11**: `ytcrate-windows.zip` → right-click → "Extract all", then
+  start `ytcrate.exe` in the extracted folder (keep the folder together).
+  SmartScreen says "Windows protected your PC" (unknown publisher): click
+  **More info** → **Run anyway**.
+- **macOS 12 or newer, Apple silicon (M1 or newer)**: open `ytcrate-macos.dmg`
+  and drag ytcrate to Applications, then start it. macOS says it "cannot be
+  opened" / "Apple could not verify" it: click **Done** (not "Move to Trash"),
+  open **System Settings → Privacy & Security**, scroll down to "ytcrate was
+  blocked" and click **Open Anyway**, then **Open** (with your password).
+- **Linux (x86-64, glibc 2.39 or newer: Ubuntu 24.04, Fedora 40, Debian 13 …)**:
+  make it executable and start it:
+
+      chmod +x ytcrate-linux.AppImage
+      ./ytcrate-linux.AppImage
+
+  If it says something about FUSE, start it with
+  `./ytcrate-linux.AppImage --appimage-extract-and-run` or install your
+  distribution's `fuse` package.
+
+The downloaded app does not update itself yet (that comes later): download the
+new file. Your music folder, crates and settings stay where they are. The
+licences of everything inside are in its `licenses` folder (in the `_internal`
+folder on Windows and Linux, `Contents/Resources` on macOS).
+
+## From the git checkout
+
+For development, and on Linux with the system's Python:
+
     ./ytcrate.sh            # uses ~/Music
     ./ytcrate.sh ~/other    # another music folder
     ./ytcrate.sh --sync-mixxx   # only write the crates into Mixxx (while it is closed)
@@ -13,14 +57,20 @@ for what you may download.
     python3 -m pytest       # tests
 
 Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.g.
-`python3-mutagen` or `pip install mutagen`) and ffmpeg, and numpy for BPM and key.
+`python3-mutagen` or `pip install mutagen`) and ffmpeg, and numpy for BPM and key
+(`pip install -r requirements.txt`). On Windows and macOS: `python -m ytcrate`.
+The app files are built by PyInstaller (`packaging/`, see
+`.github/workflows/build.yml`, which runs the tests on all three systems first).
+
+## How it works
 
 - **yt-dlp** is not part of ytcrate. If none is found at the first start,
   ytcrate offers to download it: the standalone binary for your system
   (`yt-dlp.exe`, `yt-dlp_macos`, `yt-dlp_linux`) from yt-dlp's official
   releases on [GitHub](https://github.com/yt-dlp/yt-dlp/releases), checked
   against the release's `SHA2-256SUMS`, into ytcrate's data folder
-  (`~/.local/share/ytcrate/bin/` on Linux). Nothing is downloaded before you
+  (`~/.local/share/ytcrate/bin/` on Linux, `%LOCALAPPDATA%\ytcrate\bin` on
+  Windows, `~/Library/Application Support/ytcrate/bin` on macOS). Nothing is downloaded before you
   confirm; Options → "Set up yt-dlp…" does it again later. A yt-dlp you
   installed yourself ([how](https://github.com/yt-dlp/yt-dlp/wiki/Installation))
   is used when there is none from ytcrate or when yours is newer.
@@ -58,7 +108,10 @@ Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.
 - **Track index** `~/Music/ytcrate.sqlite`: every download with its title,
   channel, source playlist or search, genre, file, BPM and key. BPM and key
   come from Mixxx's library (`~/.mixxx/mixxxdb.sqlite`, opened read-only, safe
-  while Mixxx runs) and show as columns.
+  while Mixxx runs) and show as columns. On Windows Mixxx keeps it in
+  `%LOCALAPPDATA%\Mixxx\`, on macOS in
+  `~/Library/Containers/org.mixxx.mixxx/Data/Library/Application Support/Mixxx/`
+  (Flatpak: `~/.var/app/org.mixxx.Mixxx/.mixxx/`); ytcrate looks there.
 - **BPM and key before downloading**: select tracks (Ctrl+A for all), right-click,
   "Find BPM and key". ytcrate fetches the audio a download would get, analyses it
   and keeps only the result; about 2-3 s per track, one at a time, with pauses from
@@ -151,7 +204,8 @@ Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.
   every download, M4A too), so renamed or moved files are still recognised, in any format.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
-- **Updates**: ytcrate runs from this git checkout. At start and every 6 hours it
+- **Updates** (git checkout only; the downloaded app does not update itself yet):
+  ytcrate runs from this git checkout. At start and every 6 hours it
   fetches `main` from GitHub in the background and installs what is new (a
   fast-forward); "Updated: restart" at the bottom right starts the new version,
   otherwise the next start does. Before installing, the new version is tried in

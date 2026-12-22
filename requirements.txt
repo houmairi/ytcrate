@@ -1,0 +1,4 @@
+# What ytcrate needs besides ffmpeg (yt-dlp is set up at first start). Builds add packaging/requirements-build.txt.
+PySide6-Essentials>=6.5
+numpy>=1.24
+mutagen>=1.46

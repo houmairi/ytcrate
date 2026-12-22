@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ytcrate
+Comment=Crate and library manager for DJs
+Exec=ytcrate
+Icon=ytcrate
+Categories=AudioVideo;Audio;
+Terminal=false

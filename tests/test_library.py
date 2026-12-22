@@ -129,7 +129,9 @@ def test_set_genre_in_every_format(tmp_path, kind):
     set_genre(file, "Hip-Hop " * 200)  # bigger than any padding
     set_genre(file, "Ä")
     assert read_tags(file)["genre"] == "Ä" and decoded(file) == audio
-    assert os.stat(file).st_mode & 0o777 == 0o640 and list(tmp_path.iterdir()) == [file]
+    assert list(tmp_path.iterdir()) == [file]
+    if os.name != "nt":  # Windows has no such modes
+        assert os.stat(file).st_mode & 0o777 == 0o640
     assert audio_info(file)[:2] == (48000, 2)
 
 

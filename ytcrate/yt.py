@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
 from . import ytdlp_fetch
+from .system import WINDOWS, no_window
 
 # Browsers yt-dlp can take cookies from (--cookies-from-browser), as shown in the menu
 COOKIE_BROWSERS = {
@@ -171,7 +172,7 @@ def version_key(version: str) -> tuple[int, ...]:
 def ytdlp_version(path: str) -> str | None:
     """`yt-dlp --version`, None if it does not run."""
     try:
-        result = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+        result = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60, **no_window())
     except (OSError, subprocess.SubprocessError):
         return None
     out = result.stdout.strip()
@@ -183,9 +184,9 @@ def own_ytdlp(folder: Path) -> Path:
 
 
 def system_ytdlp() -> str | None:
-    """A yt-dlp the user installed: on PATH, or pip's ~/.local/bin."""
-    path = shutil.which("yt-dlp") or os.path.expanduser("~/.local/bin/yt-dlp")
-    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+    """A yt-dlp the user installed: on PATH (yt-dlp.exe on Windows), or pip's ~/.local/bin."""
+    path = shutil.which("yt-dlp") or ("" if WINDOWS else os.path.expanduser("~/.local/bin/yt-dlp"))
+    return path if path and os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 
 def find_ytdlp(folder: Path | None, system: str | None = None, version_of=ytdlp_version) -> Ytdlp | None:
@@ -222,6 +223,11 @@ def ytdlp() -> str:
     return found.path if found else "yt-dlp"  # not there: the process fails to start
 
 
+def ytdlp_command() -> list[str]:
+    """The program and first arguments yt-dlp runs with (tests: Python and a stand-in script)."""
+    return [ytdlp()]
+
+
 def js_runtime() -> str | None:
     """The JavaScript runtime yt-dlp uses for YouTube ("deno" or "node"), None if there is none."""
     return next((name for name in ("deno", "node") if shutil.which(name)), None)
@@ -236,6 +242,8 @@ def _base(cookies: str = "") -> list[str]:
         args += ["--js-runtimes", "node"]
     if cookies:
         args += ["--cookies-from-browser", cookies]
+    if WINDOWS:  # it would write file names in the ANSI code page; ytcrate reads UTF-8
+        args += ["--encoding", "utf-8"]
     return args
 
 

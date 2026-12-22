@@ -1,7 +1,7 @@
 """ytcrate's crates as crates and playlists in Mixxx's own database. No Qt in here.
 
 Mixxx has no plugin API for library sources, so each ytcrate crate is written into
-~/.mixxx/mixxxdb.sqlite twice: as a Mixxx crate "ytcrate: <name>" (Mixxx crates have no
+mixxxdb.sqlite (~/.mixxx/ on Linux, see system.mixxx_db) twice: as a Mixxx crate "ytcrate: <name>" (Mixxx crates have no
 order) and as a Mixxx playlist of the same name (keeps the crate's order). Rules:
 
 - Only while Mixxx is closed: Mixxx keeps its library in memory and would overwrite it.
@@ -19,13 +19,13 @@ order) and as a Mixxx playlist of the same name (keeps the crate's order). Rules
 
 import os
 import sqlite3
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .crates import Entry, entries  # noqa: F401 (entries: part of this module's API)
 from .library import audio_info, read_tags, real_genre
+from .system import mixxx_path, mixxx_paths, process_running
 
 PREFIX = "ytcrate: "
 BACKUP_FOLDER = "ytcrate-backups"  # next to mixxxdb.sqlite
@@ -54,21 +54,8 @@ class Result:
 
 
 def running() -> bool:
-    """Is Mixxx running? Looks at /proc; elsewhere asks pgrep. In doubt: yes."""
-    proc = Path("/proc")
-    if proc.is_dir():
-        for pid in proc.iterdir():
-            if pid.name.isdigit():
-                try:
-                    if (pid / "comm").read_text().strip() == PROCESS:
-                        return True
-                except OSError:
-                    pass
-        return False
-    try:
-        return subprocess.run(["pgrep", "-x", PROCESS], capture_output=True).returncode != 1
-    except OSError:
-        return True
+    """Is Mixxx running? In doubt: yes."""
+    return process_running(PROCESS)
 
 
 def sync(
@@ -201,7 +188,7 @@ class _Plan:
             known[location] = (track, genre or "")
         for path, genre in self.genres.items():
             genre = real_genre(genre)
-            found = known.get(path) or known.get(os.path.realpath(path))
+            found = next((known[p] for p in mixxx_paths(path) if p in known), None)
             if not genre or found is None:
                 continue
             track, current = found
@@ -211,7 +198,7 @@ class _Plan:
 
     def _find(self, path):
         self.tracks[path] = None
-        candidates = dict.fromkeys([path, os.path.realpath(path)])
+        candidates = mixxx_paths(path)
         for candidate in candidates:
             row = self.db.execute(
                 "SELECT id, fs_deleted FROM track_locations WHERE location = ?", (candidate,)
@@ -334,7 +321,7 @@ class _Plan:
             location = self.db.execute(
                 "INSERT INTO track_locations (location, filename, directory, filesize, fs_deleted,"
                 " needs_verification) VALUES (?, ?, ?, ?, 0, 0)",
-                (path, os.path.basename(path), os.path.dirname(path), size),
+                (mixxx_path(path), os.path.basename(path), mixxx_path(os.path.dirname(path)), size),
             ).lastrowid
         tags = read_tags(path)
         info = audio_info(path)

@@ -45,11 +45,12 @@ def test_silence_and_short_audio():
 
 def test_command(tmp_path):
     file = save(tmp_path / "a.wav", song(124, [57, 60, 64, 69]))
-    for source in ([str(file)], ["cat", str(file)]):
+    cat = [sys.executable, "-c", "import shutil, sys; shutil.copyfileobj(open(sys.argv[1], 'rb'), sys.stdout.buffer)"]
+    for source in ([str(file)], [*cat, str(file)]):
         out = subprocess.check_output([sys.executable, "-m", "ytcrate.analyse", *source])
         assert json.loads(out) == {"bpm": pytest.approx(124, abs=0.2), "key": "Am"}
     failed = subprocess.run(
-        [sys.executable, "-m", "ytcrate.analyse", "sh", "-c", "echo ERROR: gone >&2; exit 1"],
+        [sys.executable, "-m", "ytcrate.analyse", sys.executable, "-c", "raise SystemExit('ERROR: gone')"],
         capture_output=True, text=True,
     )
     assert failed.returncode == 1 and not failed.stdout and "ERROR: gone" in failed.stderr

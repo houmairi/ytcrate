@@ -17,7 +17,8 @@ CODECS = {
     "aiff": ["-c:a", "pcm_s16be", "-write_id3v2", "1"],
     "flac": ["-c:a", "flac"],
 }
-CACHE = Path(tempfile.gettempdir()) / f"ytcrate-test-audio-{os.getuid()}"
+USER = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")  # Windows: no uid
+CACHE = Path(tempfile.gettempdir()) / f"ytcrate-test-audio-{USER}"
 
 
 def make(path, tags: dict[str, str] | None = None, seconds: float = 0.2) -> Path:
