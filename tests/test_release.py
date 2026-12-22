@@ -124,7 +124,17 @@ def test_linux_update_and_go_back(tmp_path, linux):
     assert release.previous_version(data) == OLD
     assert release.kept(data, release.PREVIOUS).read_bytes() == b"old"
     assert not (release.folder(data) / "download").exists()
-    # The new one runs after a restart; until then the same check finds nothing new
+    # Until a restart the running copy is still OLD: a later check must not download NEW again
+    # nor keep NEW as the previous version
+    status, message = release.update(data, OLD, install, api, test=lambda p, v: 1 / 0)
+    assert (status, message) == (update.UPDATED, f"ytcrate {NEW}")
+    assert release.kept(data, release.PREVIOUS).read_bytes() == b"old"
+    assert release.previous_version(data) == OLD
+    release.cleanup(data, OLD)  # still waiting for the restart
+    assert release.update(data, OLD, install, api, test=lambda p, v: 1 / 0)[0] == update.UPDATED
+    # After the restart the new one runs
+    release.cleanup(data, NEW)
+    assert not (release.folder(data) / "installed.json").exists()
     assert release.update(data, NEW, install, api, test=passes)[0] == update.CURRENT
 
     assert release.go_back(data, install) == OLD
@@ -134,6 +144,9 @@ def test_linux_update_and_go_back(tmp_path, linux):
     status, message = release.update(data, OLD, install, api, skip=NEW, test=passes)
     assert status == update.CURRENT and "went back" in message
     assert install.target.read_bytes() == b"old"
+    # "Check for updates now" installs it again
+    assert release.update(data, OLD, install, api, test=passes)[0] == update.UPDATED
+    assert install.target.read_bytes() == b"new"
 
 
 def test_failed_self_test_installs_nothing(tmp_path, linux):

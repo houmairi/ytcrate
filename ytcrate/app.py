@@ -42,6 +42,7 @@ MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mix
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
 YTDLP_RECHECK_S = 60 * 60  # after a download failed like an old yt-dlp: look for a new one at most this often
 YTDLP_RELEASES = ytdlp_fetch.RELEASES
+YTDLP_WAIT_MS = 30 * 1000  # Windows: downloads are running, look for a new yt-dlp again after this
 # The downloadable app's data folder (main() sets it): updates keep their copies in <it>/update
 data_folder: Path | None = None
 NO_CHANNEL = "Set your channel to see your playlists here"
@@ -741,6 +742,9 @@ class Window(QMainWindow):
         The user's own yt-dlp: after such a failure, say how to update it."""
         found = yt.ytdlp_info()
         if found is None or self.ytdlp_update is not None:
+            return
+        if found.own and system.WINDOWS and self.running:  # a yt-dlp.exe in use cannot be replaced
+            QTimer.singleShot(YTDLP_WAIT_MS, lambda: self.check_ytdlp(failed))
             return
         if not found.own:
             if failed:

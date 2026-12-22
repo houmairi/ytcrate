@@ -45,6 +45,7 @@ TIMEOUT = 30  # seconds without an answer from GitHub
 SELF_TEST_TIMEOUT = 120
 WAIT_FOR_QUIT = 60  # seconds the finishing copy waits for the old one to end
 STAGED, PREVIOUS = "staged", "previous"  # in DATA/update: the new copy, the one before
+INSTALLED = "installed"  # DATA/update/installed.json (Linux): the version in place, running after a restart
 APPIMAGE, BUNDLE, FOLDER = "appimage", "app", "folder"
 
 
@@ -151,6 +152,8 @@ def cleanup(data: Path, current: str):
     if not staged_version(data) or not newer(staged_version(data), current):
         _forget(data, STAGED)
         shutil.rmtree(folder(data) / STAGED, ignore_errors=True)
+    if not newer(str(_read(data, INSTALLED).get("version") or ""), current):
+        _forget(data, INSTALLED)
     if not previous_version(data):
         _forget(data, PREVIOUS)
         shutil.rmtree(folder(data) / PREVIOUS, ignore_errors=True)
@@ -319,7 +322,8 @@ def update(data: Path, current: str, install: Install | None, api: str = API, sk
             return CURRENT, f"ytcrate is up to date ({current})"
         if release.version == skip:
             return CURRENT, f"ytcrate {current}: you went back from {skip}"
-        if staged_version(data) == release.version:
+        # Installed already, it runs after a restart (Linux: in place, Windows and macOS: staged)
+        if release.version in (staged_version(data), _read(data, INSTALLED).get("version")):
             return UPDATED, f"ytcrate {release.version}"
         if not os.access(install.target.parent, os.W_OK):
             return HELD, f"Update to {release.version} not installed: ytcrate may not write to {install.target.parent}"
@@ -336,6 +340,7 @@ def update(data: Path, current: str, install: Install | None, api: str = API, sk
                 shutil.copy2(install.target, previous / install.target.name)
                 _keep(data, PREVIOUS, previous / install.target.name, version=current)
                 _put(new, install.target)
+                _write(data, INSTALLED, version=release.version)
             else:
                 _keep(data, STAGED, new, version=release.version, previous=current)
         finally:
@@ -355,6 +360,7 @@ def go_back(data: Path, install: Install) -> str:
         raise Error("no previous version is kept")
     _forget(data, STAGED)
     _put(path, install.target)
+    _forget(data, INSTALLED)
     _forget(data, PREVIOUS)
     shutil.rmtree(folder(data) / PREVIOUS, ignore_errors=True)
     return version
