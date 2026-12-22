@@ -641,6 +641,74 @@ def test_crates_go_into_mixxx_once_it_is_closed(window, tmp_path):
     assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM crates").fetchall() == [(0,)]
 
 
+def rekordbox_lists(file) -> dict[str, list[str]]:
+    from test_rekordbox import parse
+    return parse(Path(file).read_bytes())[2]
+
+
+def test_crates_go_into_the_rekordbox_xml_once_turned_on(window, tmp_path):
+    xml = window.music / "ytcrate-rekordbox.xml"
+    window.mixxx_timer.setInterval(10)
+    window.show_tracks(tracks(3))
+    window.download_missing()
+    window.wait(lambda: not window.to_analyse)
+    window.new_crate("Set: one", tracks=[*window.tracks[::-1], yt.Track("b" * 11, "Not downloaded")])
+    window.wait(lambda: not window.mixxx_pending and not window.rekordbox_pending)
+    assert not window.dj_actions["rekordbox"].isChecked() and not xml.exists()  # off by default
+    assert window.rekordbox_label.text() == ""
+
+    window.dj_actions["rekordbox"].trigger()  # Options → DJ software → Rekordbox
+    assert window.settings.value("dj_rekordbox", type=bool) and window.rekordbox_pending
+    window.wait(lambda: not window.rekordbox_pending)
+    assert rekordbox_lists(xml) == {"Set： one": ["Track 3", "Track 2", "Track 1"]}
+    assert window.rekordbox_label.text() == "Rekordbox: 1 crates" and not window.mixxx_timer.isActive()
+
+    window.crate = window.crates["Set： one"]
+    window.move_in_crate([0], 3)  # Track 3 after Track 1
+    window.new_crate("Another", tracks=tracks(3)[2:])
+    window.wait(lambda: not window.rekordbox_pending)
+    assert rekordbox_lists(xml) == {"Another": ["Track 3"], "Set： one": ["Track 2", "Track 1", "Track 3"]}
+
+    window.dj_actions["rekordbox"].trigger()  # off again: the file is no longer written
+    window.delete_crate("Another", ask=False)
+    window.wait(lambda: not window.rekordbox_pending)
+    assert "Another" in rekordbox_lists(xml) and window.rekordbox_label.text() == ""
+
+
+def test_mixxx_turned_off_leaves_its_database_alone(window, tmp_path):
+    import sqlite3
+
+    from test_mixxx_sync import SCHEMA
+
+    db = tmp_path / "mixxxdb.sqlite"
+    sqlite3.connect(db).executescript(SCHEMA)
+    window.mixxx_running = lambda: False
+    window.dj_actions["mixxx"].trigger()
+    assert window.settings.value("dj_mixxx", type=bool) is False
+    window.show_tracks(tracks(1))
+    window.download_missing()
+    window.wait(lambda: not window.to_analyse)
+    before = db.read_bytes()
+    window.new_crate("Off", tracks=window.tracks)
+    assert window.sync_dj() and not window.mixxx_pending and window.mixxx_label.text() == ""
+    assert db.read_bytes() == before
+    assert not (window.music / "ytcrate-rekordbox.xml").exists()
+
+    window.dj_actions["mixxx"].trigger()  # on again: the crates go in
+    assert window.sync_dj() and window.mixxx_label.text() == "Mixxx: 1 crates"
+    assert sqlite3.connect(db).execute("SELECT name FROM crates").fetchall() == [("ytcrate: Off",)]
+
+
+def test_dj_software_menu_and_rekordbox_howto(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(app_module.QMessageBox, "information", lambda parent, title, text: shown.append(text))
+    texts = [a.text() for a in window.dj_menu.actions() if a.text()]
+    assert texts == ["Mixxx", "Rekordbox (XML file)", "How to see the crates in Rekordbox…"]
+    assert window.dj_actions["mixxx"].isChecked()
+    window.dj_menu.actions()[-1].trigger()
+    assert "ytcrate-rekordbox.xml" in shown[0] and "Imported Library" in shown[0]
+
+
 def test_sync_mixxx_command(tmp_path, capsys):
     import sqlite3
 

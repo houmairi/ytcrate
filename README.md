@@ -2,7 +2,7 @@
 
 A crate and library manager for DJs. It keeps your YouTube playlists, playlists
 curated by others and your own set lists (crates) in one place, finds BPM and
-key, tags genres and puts the crates into Mixxx. It uses
+key, tags genres and puts the crates into Mixxx and Rekordbox. It uses
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) to download; see [Legal](#legal)
 for what you may download.
 
@@ -105,6 +105,28 @@ Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.
   Mixxx has not scanned yet are added to its library right away; Mixxx reads their
   tags when it loads them and adds BPM and key when it analyses them. Without
   the window: `./ytcrate.sh --sync-mixxx` (e.g. before starting Mixxx).
+- **Crates in Rekordbox**: turn it on under Options → "DJ software" →
+  "Rekordbox (XML file)". ytcrate then keeps `~/Music/ytcrate-rekordbox.xml` (in
+  the music folder) up to date: a rekordbox XML file with the downloaded tracks
+  of every crate (name, artist, genre, length, BPM, key, file) and a folder
+  "ytcrate" with one playlist per crate, in the crate's order. Tracks not
+  downloaded yet are left out. Rekordbox's own database is never touched. The
+  file is rewritten at start, a few seconds after a change and on quit (a new
+  file moved over the old one, so it is never half written), and Rekordbox
+  reads it only when you refresh it, so this works while Rekordbox runs.
+  Once in Rekordbox 6 or 7:
+  1. Preferences → View → Layout: tick **rekordbox xml**.
+  2. Preferences → Advanced → Database → rekordbox xml → **Imported Library**:
+     choose `ytcrate-rekordbox.xml`.
+
+  The crates are then in the sidebar under rekordbox xml → ytcrate. After a
+  change in ytcrate, refresh rekordbox xml (the refresh icon next to it, or a
+  right-click). From there, drag tracks or a playlist into the collection, or
+  right-click a playlist → "Import Playlist". Rekordbox does not play Opus:
+  pick M4A, MP3, AIFF or FLAC as the file format. *Not checked by hand in
+  Rekordbox yet* (the file follows Rekordbox's documented XML format).
+  "DJ software" → "Mixxx" (on by default) turns the Mixxx crates off: then
+  nothing is written into Mixxx's database.
 - **Genre tag**: a track from a genre playlist (or a followed playlist found
   under a genre, or a crate entry from one) gets that genre in its genre tag
   when it is downloaded. Right-click files, "Set genre…" for several at

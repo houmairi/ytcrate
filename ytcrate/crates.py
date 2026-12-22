@@ -122,6 +122,26 @@ def load(file: Path) -> Crate:
     return crate
 
 
+@dataclass
+class Entry:
+    """A downloaded track of a crate: its file and what ytcrate knows about it."""
+    path: str
+    title: str = ""
+    artist: str = ""
+    duration: float | None = None
+    id: str = ""  # the video id
+
+
+def entries(crate: Crate, file_of=None) -> list[Entry]:
+    """The downloaded tracks of a crate in its order. file_of(video id) gives the file."""
+    found = []
+    for track in crate.tracks:
+        path = (file_of and file_of(track.id)) or crate.paths.get(track.id)
+        if path and os.path.isfile(path):
+            found.append(Entry(os.path.abspath(path), track.title, track.channel, track.duration, track.id))
+    return found
+
+
 def file_for(music: Path, name: str) -> Path:
     """The M3U for a crate name; characters a file name can't have are swapped like yt-dlp does."""
     name = yt.folder_name(name).lstrip(".") or "_"
