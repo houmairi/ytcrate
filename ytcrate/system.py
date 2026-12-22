@@ -15,7 +15,8 @@ from pathlib import Path
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 # The options the frozen app runs its helpers with, and the modules they stand for
-HELPERS = {"analyse": "--analyse", "ytdlp_fetch": "--fetch-ytdlp"}
+HELPERS = {"analyse": "--analyse", "ytdlp_fetch": "--fetch-ytdlp", "release": "--update"}
+VERSION_FILE = "version.txt"  # in the frozen app's bundle: the release it is (the build writes it)
 
 
 def frozen() -> bool:
@@ -34,6 +35,30 @@ def bundle() -> Path | None:
     """The folder with the frozen app's files (PyInstaller's _MEIPASS), None from a checkout."""
     folder = getattr(sys, "_MEIPASS", None)
     return Path(folder) if folder and frozen() else None
+
+
+def app_version() -> str:
+    """The frozen app's version (a release: 2026.12.22.1), "" from a checkout or a build by hand."""
+    folder = bundle()
+    try:
+        return (folder / VERSION_FILE).read_text().strip() if folder is not None else ""
+    except OSError:
+        return ""
+
+
+def clean_environment(extra: dict | None = None) -> dict:
+    """The environment to start another copy of the frozen app with: as its own program, not
+    as a helper of this one (PyInstaller's and the AppImage runtime's settings are dropped)."""
+    environ = dict(os.environ)
+    for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):  # PyInstaller keeps the original
+        if f"{name}_ORIG" in environ:
+            environ[name] = environ.pop(f"{name}_ORIG")
+        elif frozen():
+            environ.pop(name, None)
+    for name in [n for n in environ if n.startswith("_PYI_") or n == "_MEIPASS2"]:
+        del environ[name]
+    environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return {**environ, **(extra or {})}
 
 
 def setup_path():
