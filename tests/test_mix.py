@@ -74,3 +74,10 @@ def test_fits_needs_bpm_and_key():
 def test_format_key():
     assert format_key("Am") == "8A Am" and format_key("C#m") == "12A C#m" and format_key("Db") == "3B Db"
     assert format_key("8A") == "8A" and format_key("") == "" and format_key("?") == "?"
+
+
+def test_key_text():
+    from ytcrate.mix import key_text
+    assert [key_text(k) for k in ("Am", "A minor", "8A", "C#m", "Db", "x", "")] == ["Am", "Am", "Am", "C#m", "Db", "", ""]
+    assert [key_text(k, "camelot") for k in ("Am", "C", "F#m", "12A")] == ["8A", "8B", "11A", "12A"]
+    assert all(key_text(k) == k for k in KEYS)  # the analysis' spelling stays

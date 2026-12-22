@@ -1,3 +1,4 @@
+import pytest
 import json
 from pathlib import Path
 
@@ -312,3 +313,51 @@ def test_download_formats():
     assert mp3[mp3.index("--audio-quality") + 1] == "320K"
     aiff = yt.download_args(track, M, T, archived=False, audio_format="aiff")
     assert aiff[aiff.index("--postprocessor-args") + 1] == "Metadata+ffmpeg_o:-write_id3v2 1"
+
+
+def test_meta_line():
+    """What yt-dlp prints of a download (download_args): artist and track when YouTube has them."""
+    args = yt.download_args(yt.Track("VXGynIEVjfo", "Love"), Path("/m"), Path("/t"), False)
+    assert "after_move:ytcrate-meta %(.{artist,track,title,channel,uploader})j" in args
+    line = 'ytcrate-meta {"artist": "Laurent Perez Del Mar", "track": "Love in the Sky", "title": "Love", "channel": ""}\n'
+    assert yt.parse_line(line) == ("meta", {"artist": "Laurent Perez Del Mar", "track": "Love in the Sky", "title": "Love"})
+    assert yt.parse_line("ytcrate-meta {broken") is None and yt.parse_line("ytcrate-meta []") is None
+
+
+# Real titles from YouTube (and two made up for odd cases): (video title, channel) -> (artist, title)
+TITLES = [
+    ("Laurent Garnier - The Man With The Red Face (Official Video)", "Laurent Garnier",
+     "Laurent Garnier", "The Man With The Red Face"),
+    ("Fred again.. – Delilah (pull me out of this) [HD]", "Fred again..", "Fred again..", "Delilah (pull me out of this)"),
+    ("Bicep — Glue (Official Audio) | Ninja Tune", "Ninja Tune", "Bicep", "Glue"),
+    ("Disclosure - Latch ft. Sam Smith (Official Video)", "DisclosureVEVO", "Disclosure", "Latch ft. Sam Smith"),
+    ("Kerri Chandler - Rain (Extended Mix)", "Defected Records", "Kerri Chandler", "Rain (Extended Mix)"),
+    ("Peggy Gou - (It Goes Like) Nanana [Official Video]", "Peggy Gou", "Peggy Gou", "(It Goes Like) Nanana"),
+    ("Jay-Z - 99 Problems", "JayZVEVO", "Jay-Z", "99 Problems"),
+    ("Daft Punk - One More Time (Official Video)", "Daft Punk", "Daft Punk", "One More Time"),
+    ("Rüfüs Du Sol - Innerbloom (What So Not Remix) [Lyric Video]", "RÜFÜS DU SOL", "Rüfüs Du Sol",
+     "Innerbloom (What So Not Remix)"),
+    ("Solomun - Boiler Room x Dekmantel", "Boiler Room", "Solomun", "Boiler Room x Dekmantel"),
+    ('Artist - "Quoted Title" (Lyrics)', "Someone", "Artist", "Quoted Title"),
+    ("Mall Grab - Can't (Free Download)", "Mall Grab", "Mall Grab", "Can't"),
+    ("Kettama - It's Not Real (Out Now) // Steel City Dance Discs", "Kettama", "Kettama", "It's Not Real"),
+    # no "Artist - Title": the channel is the artist
+    ("Midnight City (Official Music Video)", "M83VEVO", "M83", "Midnight City"),
+    ("Love Song | Official Music Video", "Some Band", "Some Band", "Love Song"),
+    ("Strobe - Radio Edit", "deadmau5 - Topic", "deadmau5", "Strobe - Radio Edit"),  # Topic: title as is
+    ("Cola", "CamelPhat - Topic", "CamelPhat", "Cola"),
+    ("Charlotte de Witte | Tomorrowland 2023", "Tomorrowland", "Tomorrowland", "Charlotte de Witte | Tomorrowland 2023"),
+    ("Live (Official Video)", "Band", "Band", "Live"),
+]
+
+
+@pytest.mark.parametrize("title, channel, artist, song", TITLES)
+def test_artist_and_title_from_a_video_title(title, channel, artist, song):
+    assert yt.artist_title(title, channel) == (artist, song)
+
+
+def test_artist_and_track_from_youtube_win():
+    assert yt.artist_title("Love in the Sky", "Laurent Perez del Mar - Topic", "Laurent Perez Del Mar",
+                           "Love in the Sky") == ("Laurent Perez Del Mar", "Love in the Sky")
+    assert yt.artist_title("A - B (Official Video)", "Chan", "", "Real Name") == ("Chan", "Real Name")
+    assert yt.artist_title("", "") == ("", "")

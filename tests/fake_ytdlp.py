@@ -3,7 +3,8 @@
 
 Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A channel's
 playlists page (…/@handle/playlists) lists 2 playlists "<handle> 1", "<handle> 2".
-Downloads are real files (tests/audio.py) of the format asked for. With $FAKE_LOG set, each call appends its arguments to that file as a JSON line."""
+Downloads are real files (tests/audio.py) of the format asked for, with the title and
+artist of $FAKE_META. With $FAKE_LOG set, each call appends its arguments to that file as a JSON line."""
 import hashlib
 import json
 import os
@@ -80,7 +81,15 @@ folder = Path(home, os.path.dirname(args[args.index("-o") + 1]))
 folder.mkdir(parents=True, exist_ok=True)
 kind = args[args.index("--audio-format") + 1] if "--audio-format" in args else args[args.index("--recode-video") + 1]
 file = folder / f"{args[-1][-11:]}.{kind}"
+# What YouTube knows of a video, from $FAKE_META (JSON by id): printed like yt-dlp's
+# --print of ytcrate-meta, written like --embed-metadata (title: track or title, artist: artist or channel)
+known = json.loads(Path(os.environ["FAKE_META"]).read_text()) if os.environ.get("FAKE_META") else {}
+meta = known.get(args[-1][-11:], {})
+tags = {"genre": "Music"}
+if meta:
+    tags |= {"title": meta.get("track") or meta["title"], "artist": meta.get("artist") or meta.get("channel", "")}
+    print("ytcrate-meta " + json.dumps(meta))
 # A real file of the asked format with YouTube's category as GENRE (and no link: the app writes it)
-audio.make(file, {"genre": "Music"})
+audio.make(file, tags)
 print("ytcrate-progress  50.0%")
 print(f"ytcrate-file {file}")

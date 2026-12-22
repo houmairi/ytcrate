@@ -21,7 +21,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import crates, index, mix, mixxx_sync, update, yt, ytdlp_fetch
-from .library import Library, is_audio, read_tags, real_genre, set_tags, video_id
+from .library import (
+    MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
+)
 
 PARALLEL = 2
 ATTEMPTS = 8
@@ -46,6 +48,10 @@ LEGAL = (
 NO_YTDLP = "yt-dlp not found: Options → Set up yt-dlp…"
 NO_JS_RUNTIME = (
     "yt-dlp needs Deno (deno.com) or Node.js (nodejs.org) for YouTube: install one of them"
+)
+NOTATION_TIP = (
+    "How BPM-and-key writing spells the key: Am (as Mixxx and Rekordbox show it) or the"
+    " Camelot code 8A. Files already written keep theirs until written again"
 )
 COOKIES_TIP = (
     "yt-dlp reads YouTube's sign-in from this browser: needed for private playlists or when"
@@ -403,6 +409,19 @@ class Window(QMainWindow):
             action.setToolTip(tip)
             self.format_actions.addAction(action)
         self.format_actions.triggered.connect(lambda action: self.set_audio_format(action.data()))
+        self.notation_menu = menu.addMenu("Key notation in files")
+        self.notation_menu.setToolTipsVisible(True)
+        self.notation_menu.menuAction().setToolTip(NOTATION_TIP)
+        self.notation_actions = QActionGroup(self.notation_menu)
+        chosen = self.key_notation
+        for key, name in mix.NOTATIONS.items():
+            action = self.notation_menu.addAction(name + (" (default)" if key == mix.DEFAULT_NOTATION else ""))
+            action.setCheckable(True)
+            action.setChecked(key == chosen)
+            action.setData(key)
+            action.setToolTip(NOTATION_TIP)
+            self.notation_actions.addAction(action)
+        self.notation_actions.triggered.connect(lambda action: self.set_key_notation(action.data()))
         menu.addAction("Reload playlists and music folder", self.reload)
         menu.addAction("Cancel waiting downloads and analyses", self.cancel_waiting)
         menu.addSeparator()
@@ -746,6 +765,19 @@ class Window(QMainWindow):
         for action in self.format_actions.actions():
             action.setChecked(action.data() == key)
         self.statusBar().showMessage(f"New downloads: {yt.FORMATS[key][0]}")
+
+    @property
+    def key_notation(self) -> str:
+        """How keys are written into files, a key of mix.NOTATIONS."""
+        chosen = self.settings.value("key_notation", mix.DEFAULT_NOTATION, type=str)
+        return chosen if chosen in mix.NOTATIONS else mix.DEFAULT_NOTATION
+
+    def set_key_notation(self, key: str):
+        key = key if key in mix.NOTATIONS else mix.DEFAULT_NOTATION
+        self.settings.setValue("key_notation", key)
+        for action in self.notation_actions.actions():
+            action.setChecked(action.data() == key)
+        self.statusBar().showMessage(f"Keys in files from now on: {mix.NOTATIONS[key]}")
 
     def load_playlists(self):
         _kill(self.playlists_process)  # a reload while the last list is still coming
@@ -1544,6 +1576,9 @@ class Window(QMainWindow):
         if on_disk:
             several = f" of {len(on_disk)} files" if len(on_disk) > 1 else ""
             menu.addAction(f"Set genre{several}…", lambda: self.ask_genre(on_disk))
+        if on_disk:
+            files = f"{len(on_disk)} files" if len(on_disk) > 1 else "file"
+            menu.addAction(f"Write BPM and key into {files}", lambda: self.write_bpm_key(on_disk))
         if unknown := self.without_bpm(selected):
             several = f" of {len(unknown)} tracks" if len(unknown) > 1 else ""
             menu.addAction(f"Find BPM and key{several}", lambda: self.analyse(unknown))
@@ -1631,26 +1666,79 @@ class Window(QMainWindow):
         self.refresh()
         return written
 
-    def _tag_download(self, track, path) -> str:
-        """The video's link, if yt-dlp did not write it where ytcrate reads it, and for a
-        track from a genre playlist that genre, unless the file has one of its own.
-        Returns why it could not be written, else ""."""
+    def _tag_download(self, track, path, meta: dict | None = None) -> str:
+        """Tags of a new download, written at once:
+        - the video's link where ytcrate reads it (purl), and in the comment with the full
+          video title;
+        - artist and title from YouTube (yt-dlp's artist and track, else "Artist - Title"
+          from the video title), over what yt-dlp wrote but never over anyone else's;
+        - for a track from a genre playlist that genre, unless the file has one of its own;
+        - BPM and key if Mixxx or an analysis knows them already.
+        meta: what yt-dlp printed (yt.META). Returns why it could not be written, else ""."""
         self.library.genres.pop(path, None)  # a new file: read its tags again
+        meta = meta or {}
         tags = read_tags(path)
-        if video_id(path, tags) != track.id:  # else it would not be found as "✓ ready" again
-            try:
-                set_tags(path, {"purl": track.url})
-            except (OSError, ValueError) as e:
-                return f"YouTube link not written: {e}"
-        if not track.genre or real_genre(tags.get("genre")):
+        full = meta.get("title") or track.title
+        artist, title = yt.artist_title(
+            full, meta.get("channel") or meta.get("uploader") or track.channel,
+            meta.get("artist", ""), meta.get("track", ""),
+        )
+        # yt-dlp's artist and title in a file it just wrote count as ytcrate's; a file
+        # ytcrate tagged before (yt-dlp kept it) goes by its mark
+        ours = () if MARK in tags else ("artist", "title")
+        changes = own_tags(tags, {"artist": artist, "title": title, **self._bpm_key_tags(track, path)}, ours)
+        if video_id(path, tags) != track.id or tags.get("purl") != track.url:
+            changes["purl"] = track.url
+        comment = f"{full} {track.url}"
+        if tags.get("comment") != comment:
+            changes["comment"] = comment
+        genre = track.genre and not real_genre(tags.get("genre"))
+        if genre:
+            changes["genre"] = track.genre
+        if not changes:
             self.library.genres[path] = tags.get("genre", "")
             return ""
         try:
-            self.library.set_genre(path, track.genre)
+            set_tags(path, changes)
         except (OSError, ValueError) as e:
-            return f"genre not written: {e}"
-        self.crates_changed()  # a file Mixxx knew from an earlier download: its genre too
+            self.library.genres[path] = tags.get("genre", "")
+            return f"tags not written: {e}"
+        self.library.genres[path] = changes.get("genre", tags.get("genre", ""))
+        if genre:
+            self.crates_changed()  # a file Mixxx knew from an earlier download: its genre too
         return ""
+
+    def _bpm_key_tags(self, track, path, values=None) -> dict[str, str]:
+        """BPM and key (known ones, or values) as tags for this file, in the chosen notation."""
+        bpm, key = values or self.bpm_key(track) or (None, "")
+        found = {"bpm": bpm_text(bpm, whole_bpm(path)) if bpm else "", "initialkey": mix.key_text(key, self.key_notation)}
+        return {k: v for k, v in found.items() if v}
+
+    def write_bpm_key(self, tracks) -> int:
+        """ "Write BPM and key into files": what Mixxx or ytcrate knows goes in now (never over
+        someone else's values); files without are analysed first and written then.
+        Returns how many files were written now."""
+        written, failed, unknown = 0, [], []
+        for track in tracks:
+            path = self.library.path(track.id)
+            if not path:
+                continue
+            values = self._bpm_key_tags(track, path)
+            if not values:
+                unknown.append(track)
+                continue
+            try:
+                written += bool(write_own(path, values))
+            except (OSError, ValueError) as e:
+                failed.append(f"{Path(path).name}: {e}")
+        if unknown:
+            self.analyse(unknown)
+        if failed:
+            self.statusBar().showMessage(f"BPM and key not written into {len(failed)} files: {failed[0]}")
+        else:
+            later = f", {len(unknown)} after their analysis" if unknown else ""
+            self.statusBar().showMessage(f"BPM and key written into {written} files{later}")
+        return written
 
     # ---- downloads ---------------------------------------------------------
 
@@ -1706,7 +1794,7 @@ class Window(QMainWindow):
         process = QProcess(self)
         self.running[track.id] = process
         self.state[track.id] = ("0 %", "")
-        result = {"path": None}
+        result = {"path": None, "meta": {}}
 
         def read():
             while process.canReadLine():
@@ -1718,6 +1806,8 @@ class Window(QMainWindow):
                     self.refresh()
                 elif kind == "file":
                     result["path"] = value
+                elif kind == "meta":
+                    result["meta"] = value
 
         def finished(*_):
             if self.running.pop(track.id, None) is None:
@@ -1729,8 +1819,10 @@ class Window(QMainWindow):
             if path and Path(path).exists():
                 self.state.pop(track.id, None)
                 self.library.files[track.id] = path
-                problem = self._tag_download(track, path)
+                problem = self._tag_download(track, path, result["meta"])
                 self.index.add(track, path, self.mixxx.get(path))
+                if not self.bpm_key(track):  # known ones went in with the other tags
+                    self.analyse([track])
                 if yt.uses_archive(track):
                     self.library.archived.add(track.id)
                 for crate in self.crates.values():  # its path into the M3U
@@ -1797,6 +1889,7 @@ class Window(QMainWindow):
             try:
                 found = json.loads(out)
                 self.index.set_analysed(track.id, found["bpm"], found["key"])
+                self._write_analysed(track, (found["bpm"], found["key"]))
             except ValueError:
                 if attempt < ATTEMPTS and yt.worth_retrying(error):
                     QTimer.singleShot(RETRY_PAUSE_MS, lambda: self._analyse_first(attempt + 1))
@@ -1811,6 +1904,17 @@ class Window(QMainWindow):
         process.setWorkingDirectory(str(update.ROOT))
         source = [path] if path else [yt.ytdlp(), *yt.audio_args(track, self.cookie_browser)]
         process.start(sys.executable, ["-m", "ytcrate.analyse", *source])
+
+    def _write_analysed(self, track, values):
+        """BPM and key an analysis found go into the track's file, if it has one by now."""
+        path = self.library.path(track.id)
+        tags = self._bpm_key_tags(track, path, values) if path else {}
+        if not tags:
+            return
+        try:
+            write_own(path, tags)
+        except (OSError, ValueError) as e:
+            self.statusBar().showMessage(f"BPM and key not written into {Path(path).name}: {e}")
 
     def closeEvent(self, event):
         self.queue.clear()

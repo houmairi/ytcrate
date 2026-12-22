@@ -77,6 +77,7 @@ DEFAULT_FORMAT = "m4a"
 
 PROGRESS = "ytcrate-progress "
 DONE = "ytcrate-file "
+META = "ytcrate-meta "  # what YouTube knows of the music: artist and track, if anything
 COUNT = "ytcrate-count "
 LIST_ID = re.compile(r"[?&]list=([\w-]+)")
 
@@ -454,6 +455,7 @@ def download_args(
         *("-o", output_template(track)),
         *("--newline", "--progress"),
         *("--progress-template", f"download:{PROGRESS}%(progress._percent_str)s"),
+        *("--print", f"after_move:{META}%(.{{artist,track,title,channel,uploader}})j"),
         *("--print", f"after_move:{DONE}%(filepath)s"),
     ]
     # Only own playlist tracks go into the shared archive. A track found by
@@ -471,8 +473,16 @@ def audio_args(track: Track, cookies: str = "") -> list[str]:
 
 
 def parse_line(line: str) -> tuple[str, object] | None:
-    """("progress", 0-100) or ("file", path) for our own lines, else None."""
+    """("progress", 0-100), ("file", path) or ("meta", {field: text}) for our own lines, else None."""
     line = line.strip()
+    if line.startswith(META.strip()):
+        try:
+            meta = json.loads(line[len(META) :])
+        except ValueError:
+            return None
+        if not isinstance(meta, dict):
+            return None
+        return "meta", {k: str(v) for k, v in meta.items() if isinstance(v, (str, int, float)) and v != ""}
     if line.startswith(PROGRESS.strip()):
         match = re.search(r"([\d.]+)%", line)
         return ("progress", int(float(match[1]))) if match else None
@@ -489,3 +499,61 @@ def worth_retrying(stderr: str) -> bool:
 def error_text(stderr: str) -> str:
     errors = [l for l in stderr.splitlines() if l.startswith("ERROR:")]
     return (errors or stderr.strip().splitlines() or ["yt-dlp failed"])[-1].removeprefix("ERROR: ")
+
+
+# --- Artist and title of a video -------------------------------------------------------------
+
+# "Artist - Title", also with en and em dashes; those need no spaces around them
+_SEPARATOR = re.compile(r"\s+-\s+|\s*[–—]\s*")
+# A bracket of these words only is no part of the title: (Official Video), [HD], (Lyrics) …
+_JUNK = {
+    "official", "officiel", "officiell", "oficial", "ufficiale", "offizielles", "video", "videoclip",
+    "vídeo", "musikvideo", "music", "musik", "audio", "lyric", "lyrics", "letra", "visualizer",
+    "visualiser", "clip", "hd", "hq", "4k", "8k", "uhd", "1080p", "720p", "mv", "m/v", "premiere",
+    "download", "now",  # (Free Download), (Out Now)
+}
+_FILLER = {"full", "new", "out", "free", "animated", "with", "the", "and", "&", "-", "/", "+"}
+_BRACKETS = re.compile(r"\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|【([^【】]*)】)")
+_TRAILER = re.compile(r"\s+(?:\||//?)\s+([^|/]*)$")  # "… | Official Video", "… // Label"
+_QUOTES = "\"'“”‘’«»„"
+
+
+def _is_junk(text: str) -> bool:
+    words = set(re.findall(r"[^\s,:]+", text.lower().replace(" - ", " ")))
+    return bool(words & _JUNK) and words <= _JUNK | _FILLER
+
+
+def clean_title(title: str) -> str:
+    """A title without (Official Video), [HD], (Lyrics) and the like, nor a trailing
+    "| Official Music Video"; (Extended Mix), (feat. …) and remixes stay."""
+    title = _BRACKETS.sub(lambda m: "" if _is_junk(next(filter(None, m.groups()), "")) else m[0], title)
+    while (match := _TRAILER.search(title)) and _is_junk(match[1]):
+        title = title[: match.start()]
+    title = " ".join(title.split())
+    if len(title) > 1 and title[0] in _QUOTES and title[-1] in _QUOTES:
+        title = title[1:-1].strip()
+    return title
+
+
+def channel_artist(channel: str) -> str:
+    """The artist of a channel: "Artist - Topic" (YouTube's own music channels), "ArtistVEVO"."""
+    channel = re.sub(r"\s+-\s+Topic$", "", channel.strip())
+    return re.sub(r"(?<=\S)VEVO$", "", channel).strip()
+
+
+def artist_title(title: str, channel: str = "", artist: str = "", track: str = "") -> tuple[str, str]:
+    """(artist, title) of a video: YouTube's own artist and track (YouTube Music) if there
+    are, else "Artist - Title" from the video title, else the channel and the title.
+
+    The title loses (Official Video) and the like; after "Artist - Title" also what follows
+    a " | " (a label, a channel name)."""
+    title, track, artist = (" ".join((t or "").split()) for t in (title, track, artist))
+    if track:  # YouTube Music knows the track; without an artist the channel is the artist
+        return artist or channel_artist(channel), track
+    cleaned = clean_title(title) or title
+    if not channel.strip().endswith(" - Topic"):  # a Topic video's title is the track's
+        parts = _SEPARATOR.split(cleaned, maxsplit=1)
+        if len(parts) == 2 and all(p.strip(_QUOTES + " ") for p in parts):
+            song = clean_title(re.split(r"\s+(?:\||//)\s+", parts[1])[0])
+            return parts[0].strip(), song or parts[1].strip()
+    return artist or channel_artist(channel), cleaned
