@@ -1,5 +1,6 @@
 """Setting up yt-dlp from its releases, against a local folder: no network."""
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -120,3 +121,21 @@ def test_command_line(tmp_path, monkeypatch):
         capture_output=True, text=True, cwd=ROOT,
     )
     assert failed.returncode == 1 and "failed" in failed.stderr and not failed.stdout
+
+
+def test_only_a_newer_release_is_downloaded(tmp_path):
+    # GitHub's download URLs name the release: .../releases/download/<tag>/<file>
+    old = release(tmp_path / "releases" / "download" / "2026.12.12")
+    folder = tmp_path / "bin"
+    binary = ytdlp_fetch.fetch(folder, old, NAME)
+    stamp = ytdlp_fetch.version_file(binary)
+    assert stamp.read_text().strip() == "2026.12.12"
+    binary.write_bytes(b"the same release")
+    os.utime(stamp, (1, 1))
+    assert ytdlp_fetch.fetch(folder, old, NAME, if_newer=True) == binary
+    assert binary.read_bytes() == b"the same release"  # nothing downloaded
+    assert stamp.stat().st_mtime > 1  # but looked at now
+    new = release(tmp_path / "releases" / "download" / "2026.12.20", content=b"#!/bin/sh\necho 2026.12.20\n")
+    ytdlp_fetch.fetch(folder, new, NAME, if_newer=True)
+    assert binary.read_bytes() == b"#!/bin/sh\necho 2026.12.20\n"
+    assert stamp.read_text().strip() == "2026.12.20"

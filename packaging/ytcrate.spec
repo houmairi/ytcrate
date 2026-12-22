@@ -12,15 +12,18 @@ ffmpeg = ROOT / "build" / "ffmpeg"
 if not ffmpeg.is_dir():
     sys.exit("No build/ffmpeg: run packaging/get_ffmpeg.py first")
 licence_folder = licences.collect(ROOT / "build" / "licenses", ROOT / "build" / "ffmpeg-licence")
+# The release this build becomes (written by the workflow); without it the app does not update itself
+version = ROOT / "build" / "version.txt"
+datas = [(str(licence_folder), "licenses")] + ([(str(version), ".")] if version.is_file() else [])
 
 a = Analysis(
     [str(ROOT / "packaging" / "ytcrate_main.py")],
     pathex=[str(ROOT)],
     # ffmpeg and ffprobe as binaries: on macOS they get signed like the rest
     binaries=[(str(f), "ffmpeg") for f in sorted(ffmpeg.iterdir())],
-    datas=[(str(licence_folder), "licenses")],
+    datas=datas,
     # the helpers run through __main__.run, imported only when asked for
-    hiddenimports=["ytcrate.app", "ytcrate.analyse", "ytcrate.ytdlp_fetch", "certifi"],
+    hiddenimports=["ytcrate.app", "ytcrate.analyse", "ytcrate.ytdlp_fetch", "ytcrate.release", "certifi"],
     excludes=["tkinter", "unittest", "pydoc", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick"],
     noarchive=False,
 )

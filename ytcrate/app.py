@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import deque
 from html import escape
 from pathlib import Path
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, rekordbox, system, update, yt, ytdlp_fetch
+from . import crates, index, mix, mixxx_sync, rekordbox, release, system, update, yt, ytdlp_fetch
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
@@ -39,6 +40,11 @@ GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
+YTDLP_RECHECK_S = 60 * 60  # after a download failed like an old yt-dlp: look for a new one at most this often
+YTDLP_RELEASES = ytdlp_fetch.RELEASES
+YTDLP_WAIT_MS = 30 * 1000  # Windows: downloads are running, look for a new yt-dlp again after this
+# The downloadable app's data folder (main() sets it): updates keep their copies in <it>/update
+data_folder: Path | None = None
 NO_CHANNEL = "Set your channel to see your playlists here"
 # First start and About box: the user's part (README, "Legal")
 LEGAL = (
@@ -371,7 +377,10 @@ class Window(QMainWindow):
         self.genre_process: QProcess | None = None
         self.count_processes: list[QProcess] = []
         self.update_process: QProcess | None = None
+        self.ytdlp_update: QProcess | None = None
+        self.ytdlp_update_at = -YTDLP_RECHECK_S  # time.monotonic() of the last look after a failure
         self.restart = False  # main() starts ytcrate again after the window has closed
+        self.go_back = False  # main() puts the previous version in place (Windows, macOS)
         self.paused = False  # between two bulk downloads
         self.to_analyse: deque[yt.Track] = deque()  # BPM and key wanted; the first one is running
         self.analysis: QProcess | None = None
@@ -461,10 +470,10 @@ class Window(QMainWindow):
         self.auto_update.setChecked(self.settings.value("auto_update", True, type=bool))
         self.auto_update.toggled.connect(lambda on: self.settings.setValue("auto_update", on))
         menu.addAction(self.auto_update)
-        check = menu.addAction("Check for updates now", self.check_updates)
-        # The downloadable app is not a git checkout: a new version is a new download
-        self.auto_update.setVisible(not system.frozen())
-        check.setVisible(not system.frozen())
+        menu.addAction("Check for updates now", self.check_updates)
+        self.back_action = menu.addAction("Go back to the previous version", self.go_back_version)
+        menu.aboutToShow.connect(self._show_back_action)
+        self._show_back_action()
         menu.addAction("Set up yt-dlp…", lambda: self.setup_ytdlp(missing=False))
         menu.addSeparator()
         menu.addAction("About ytcrate…", self.show_about)
@@ -618,14 +627,29 @@ class Window(QMainWindow):
 
     def start_updates(self):
         """Called by main() only, so that a window in a test never updates the checkout."""
-        if system.frozen():
-            return
+        if system.frozen() and data_folder is not None and release.staged_version(data_folder):
+            self._updated(f"ytcrate {release.staged_version(data_folder)}")  # waits for a restart
         self.update_timer.start()
         self.auto_check()
+        self.check_ytdlp()
 
     def auto_check(self):
         if self.auto_update.isChecked():
             self.check_updates(quiet=True)
+
+    def update_command(self, quiet: bool) -> list[str]:
+        """The update check: git from a checkout, GitHub's releases in the downloadable app."""
+        if not system.frozen():
+            return update.command()
+        skipped = self.settings.value("skipped_version", "", type=str) or ""
+        data = data_folder or ytdlp_folder().parent
+        return system.helper("release", str(data), *(["--skip", skipped] if quiet and skipped else []))
+
+    def _updated(self, message: str):
+        self.restart_button.setText("Updated: restart")
+        self.restart_button.setToolTip(f"New after a restart:\n{message}")
+        self.restart_button.show()
+        self.statusBar().showMessage("Update installed, it runs after a restart")
 
     def check_updates(self, quiet=False):
         """Install what is new on main; it runs after a restart. quiet: only report updates."""
@@ -645,9 +669,8 @@ class Window(QMainWindow):
             status, message = update.parse(
                 bytes(process.readAllStandardOutput()).decode("utf-8", "replace"))
             if status == update.UPDATED:
-                self.restart_button.setToolTip(f"New after a restart:\n{message}")
-                self.restart_button.show()
-                self.statusBar().showMessage("Update installed, it runs after a restart")
+                self._updated(message)
+                self._show_back_action()
             elif status == update.HELD or not process.property("quiet"):
                 self.statusBar().showMessage(message)
             process.deleteLater()
@@ -660,7 +683,7 @@ class Window(QMainWindow):
         environment.insert("TMPDIR", str(self.temp))  # removed on close, even if cut short
         process.setProcessEnvironment(environment)
         process.setWorkingDirectory(str(update.ROOT))
-        program, *args = update.command()
+        program, *args = self.update_command(quiet)
         process.start(program, args)
 
     def restart_updated(self):
@@ -669,6 +692,97 @@ class Window(QMainWindow):
             return
         self.restart = True
         self.close()
+
+    def _show_back_action(self):
+        """Only the downloadable app keeps its previous version."""
+        known = system.frozen() and data_folder is not None and release.previous_version(data_folder)
+        self.back_action.setVisible(bool(known))
+        if known:
+            self.back_action.setText(f"Go back to the previous version ({known})")
+
+    def go_back_version(self):
+        version = release.previous_version(data_folder) if data_folder is not None else ""
+        if not version:
+            return
+        if self.running or self.queue:
+            self.statusBar().showMessage("Downloads are still running, go back when they are done")
+            return
+        box = QMessageBox(
+            QMessageBox.Icon.Question, "ytcrate",
+            f"Go back to ytcrate {version}? ytcrate restarts. Automatic updates leave out"
+            f" {system.app_version() or 'this version'}; \"Check for updates now\" installs it again.",
+            parent=self,
+        )
+        back = box.addButton("Go back and restart", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not back:
+            return
+        install = release.installed()
+        if install is None:
+            self.statusBar().showMessage("This copy of ytcrate cannot go back")
+            return
+        if install.kind == release.APPIMAGE:
+            try:
+                release.go_back(data_folder, install)
+            except (OSError, release.Error) as e:
+                self.statusBar().showMessage(f"Could not go back: {e}")
+                return
+        else:
+            self.go_back = True  # main() puts it in place once the window has closed
+        self.settings.setValue("skipped_version", system.app_version())
+        self.restart = True
+        self.close()
+
+    # ---- yt-dlp updates --------------------------------------------------
+
+    def check_ytdlp(self, failed: str = ""):
+        """ytcrate's own yt-dlp: download a newer release, at start every few days (CHECK_DAYS)
+        and after a download failed the way an old yt-dlp fails (failed: what it said).
+        The user's own yt-dlp: after such a failure, say how to update it."""
+        found = yt.ytdlp_info()
+        if found is None or self.ytdlp_update is not None:
+            return
+        if found.own and system.WINDOWS and self.running:  # a yt-dlp.exe in use cannot be replaced
+            QTimer.singleShot(YTDLP_WAIT_MS, lambda: self.check_ytdlp(failed))
+            return
+        if not found.own:
+            if failed:
+                self.statusBar().showMessage(f"{failed}. yt-dlp {found.version} may be too old: {yt.UPDATE_HINT}")
+            return
+        if failed:
+            if time.monotonic() - self.ytdlp_update_at < YTDLP_RECHECK_S:
+                return
+            self.ytdlp_update_at = time.monotonic()
+            self.statusBar().showMessage(f"{failed}. Looking for a newer yt-dlp …")
+        elif not yt.check_due(found):
+            return
+        process = self.ytdlp_update = QProcess(self)
+
+        def finished(*_):
+            if self.ytdlp_update is not process:
+                return
+            self.ytdlp_update = None
+            error = bytes(process.readAllStandardError()).decode("utf-8", "replace").strip()
+            ok = process.exitStatus() == QProcess.ExitStatus.NormalExit and process.exitCode() == 0
+            process.deleteLater()
+            now = yt.ytdlp_info(refresh=True)
+            if not ok:
+                if failed:
+                    self.statusBar().showMessage(f"yt-dlp not updated: {(error.splitlines() or ['?'])[-1]}")
+            elif now is not None and now.version != found.version:
+                self.statusBar().showMessage(
+                    f"yt-dlp updated to {now.version}" + (": try the failed downloads again" if failed else ""))
+            elif failed:
+                self.statusBar().showMessage(f"{failed}. yt-dlp {found.version} is the newest there is")
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(lambda e: e == QProcess.ProcessError.FailedToStart and finished())
+        process.setWorkingDirectory(str(update.ROOT))
+        args = [str(Path(found.path).parent), *([YTDLP_RELEASES] if YTDLP_RELEASES != ytdlp_fetch.RELEASES else []),
+                "--if-newer"]
+        program, *args = system.helper("ytdlp_fetch", *args)
+        process.start(program, args)
 
     # ---- lists from YouTube ----------------------------------------------
 
@@ -759,8 +873,9 @@ class Window(QMainWindow):
         else:
             ytdlp = escape(NO_YTDLP)
         runtime = yt.js_runtime()
+        version = system.app_version()
         return (
-            "<h3>ytcrate</h3>"
+            f"<h3>ytcrate {escape(version)}</h3>"
             "<p>A crate and library manager for DJs: playlists, crates and BPM/key for your"
             " tracks, synced into Mixxx and Rekordbox. It uses yt-dlp to download.</p>"
             f"<p>{escape(LEGAL)}</p>"
@@ -1941,6 +2056,8 @@ class Window(QMainWindow):
             else:
                 self.state[track.id] = ("failed", yt.error_text(error))
                 self.statusBar().showMessage(f"{track.title}: {yt.error_text(error)}")
+                if yt.looks_outdated(error):
+                    self.check_ytdlp(failed=f"{track.title}: {yt.error_text(error)}")
             self._next()
 
         process.readyReadStandardOutput.connect(read)
@@ -2034,6 +2151,7 @@ class Window(QMainWindow):
             self.genre_process, *self.count_processes, *self.radio_processes,
             self.analysis,
             self.update_process,  # only the helper ends, a git it has started finishes its work
+            self.ytdlp_update,
         ]
         self.running.clear()
         for process in processes:
@@ -2125,14 +2243,28 @@ def main(args: list[str] | None = None):
     if not legal_notice(settings):
         sys.exit(0)
     yt.own_folder = ytdlp_folder()
+    global data_folder
+    if system.frozen():
+        data_folder = ytdlp_folder().parent
+        release.cleanup(data_folder, system.app_version())
     window = Window(music, settings)
     window.show()
     QTimer.singleShot(0, window.first_start)
     window.start_updates()
     code = app.exec()
+    window.settings.sync()  # exec skips the destructors that would write them
+    args = [str(music.resolve())]
+    if system.frozen():
+        install = release.installed()
+        # Windows, macOS: a new (or the previous) copy waits; it takes this one's place now
+        finish = release.finish_command(data_folder, install, window.go_back, args if window.restart else None)
+        if finish:
+            release.detach(finish)
+        elif window.restart and install is not None:
+            release.launch(install.target, args)
+        sys.exit(code)
     if window.restart:
-        window.settings.sync()  # exec skips the destructors that would write them
-        command = system.restart_command(update.ROOT, [str(music.resolve())])
+        command = system.restart_command(update.ROOT, args)
         if system.WINDOWS:  # no exec there: a new process, this one ends
             subprocess.Popen(command, cwd=update.ROOT)
         else:

@@ -1,4 +1,5 @@
 """Updates: ytcrate runs from its git checkout, an update is a fast-forward to origin/main.
+(The downloadable app has no git: it updates from GitHub's releases, see release.py.)
 
 `python3 -m ytcrate.update` checks and installs. The window runs the same in the background and
 reads the output: the status on the first line, then a message. Keep that format: after an

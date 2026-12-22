@@ -2,7 +2,9 @@
 
 The app has no Python to run ytcrate's helper modules with, so it runs itself with an option
 (system.helper): `--analyse …` and `--fetch-ytdlp …` do that module's work, without a window.
-`--self-check` is for the build (.github/workflows/build.yml)."""
+`--self-check` is for the build (.github/workflows/build.yml); `--self-test` is the same and
+prints the version first: an update runs it before it installs a new copy (release.py).
+`--update` and `--finish-update` are the downloadable app's updates (release.py)."""
 
 import sys
 from pathlib import Path
@@ -33,8 +35,16 @@ def run(argv: list[str]):
         system.setup_path()
         from ytcrate import analyse
         analyse.main(argv[1:])
-    elif argv and argv[0] == "--self-check":
+    elif argv and argv[0] in ("--self-check", "--self-test"):
+        if argv[0] == "--self-test":
+            print(f"ytcrate {system.app_version()}", flush=True)
         sys.exit(self_check())
+    elif argv and argv[0] == system.HELPERS["release"]:
+        from ytcrate import release
+        sys.exit(release.main(argv[1:]))
+    elif argv and argv[0] == "--finish-update":
+        from ytcrate import release
+        sys.exit(release.finish_main(argv[1:]))
     elif argv and argv[0] == system.HELPERS["ytdlp_fetch"]:
         from ytcrate import ytdlp_fetch
         sys.exit(ytdlp_fetch.main(argv[1:]))

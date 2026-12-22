@@ -363,3 +363,26 @@ def test_artist_and_track_from_youtube_win():
                            "Love in the Sky") == ("Laurent Perez Del Mar", "Love in the Sky")
     assert yt.artist_title("A - B (Official Video)", "Chan", "", "Real Name") == ("Chan", "Real Name")
     assert yt.artist_title("", "") == ("", "")
+
+
+def test_failures_of_an_old_ytdlp():
+    assert yt.looks_outdated("ERROR: [youtube] abc: Unable to extract initial player response; please"
+                             " report this issue ... Confirm you are on the latest version using  yt-dlp -U")
+    assert yt.looks_outdated("WARNING: [youtube] nsig extraction failed: Some formats may be missing")
+    assert yt.looks_outdated("ERROR: [youtube] abc: Requested format is not available")
+    assert not yt.looks_outdated("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+    assert not yt.looks_outdated("ERROR: [youtube] abc: Private video")
+
+
+def test_own_ytdlp_is_checked_every_few_days(tmp_path):
+    binary = tmp_path / "yt-dlp"
+    binary.write_text("")
+    own = yt.Ytdlp(str(binary), "2026.12.12", own=True)
+    assert yt.check_due(own)  # no stamp: not known which release it is
+    stamp = ytdlp_fetch.version_file(binary)
+    stamp.write_text("2026.12.12\n")
+    now = stamp.stat().st_mtime
+    assert not yt.check_due(own, now + 2 * 86400)
+    assert yt.check_due(own, now + 4 * 86400)
+    assert not yt.check_due(yt.Ytdlp("/usr/bin/yt-dlp", "2020.01.01"), now + 400 * 86400)  # the user's own
+    assert not yt.check_due(None)

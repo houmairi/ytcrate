@@ -5,7 +5,8 @@ ytcrate contains no yt-dlp. When none is found, the window asks the user and the
 https://github.com/yt-dlp/yt-dlp/releases/latest, checks it against the release's
 SHA2-256SUMS and puts it into FOLDER (ytcrate's data folder). Output lines:
 "ytcrate-progress N%" while downloading, then "ytcrate-ytdlp PATH" when done; on failure a
-message on stderr and exit code 1. No Qt in here, and nothing but the standard library (and certifi in the app).
+message on stderr and exit code 1. With --if-newer only a release other than the one in
+FOLDER is downloaded (YouTube breaks old versions): the window runs that every few days. No Qt in here, and nothing but the standard library (and certifi in the app).
 """
 
 import hashlib
@@ -122,11 +123,18 @@ def release_base(releases: str, redirects: list[str]) -> str:
     return releases
 
 
-def fetch(folder: Path, releases: str = RELEASES, name: str | None = None, progress=None) -> Path:
+def version_file(binary: Path) -> Path:
+    """Next to the binary: the release it came from. Its time: when that was last looked at."""
+    return binary.with_name(binary.name + VERSION_SUFFIX)
+
+
+def fetch(folder: Path, releases: str = RELEASES, name: str | None = None, progress=None,
+          if_newer: bool = False) -> Path:
     """Download, check and install yt-dlp into folder; returns the installed binary.
 
     progress(percent) is called while the binary downloads. Raises Error; nothing is left behind
-    on failure, and a yt-dlp already in folder stays until the new one has passed the check."""
+    on failure, and a yt-dlp already in folder stays until the new one has passed the check.
+    if_newer: nothing is downloaded if folder has the latest release already."""
     name = name or asset()
     if not name:
         raise Error(f"yt-dlp has no standalone binary for {platform.system()} {platform.machine()}")
@@ -136,6 +144,12 @@ def fetch(folder: Path, releases: str = RELEASES, name: str | None = None, progr
         with _open(releases + SUMS, redirects) as answer:
             sums = parse_sums(answer.read().decode("utf-8", "replace"))
         base = release_base(releases, redirects.urls)
+        target = folder / binary_name()
+        stamp = version_file(target)
+        if if_newer and release_tag(base + name) and target.is_file() and stamp.is_file() \
+                and stamp.read_text().strip() == release_tag(base + name):
+            os.utime(stamp)  # looked at now
+            return target
         folder.mkdir(parents=True, exist_ok=True)
         part = folder / (binary_name() + ".part")
         try:
@@ -149,14 +163,13 @@ def fetch(folder: Path, releases: str = RELEASES, name: str | None = None, progr
                         progress(min(100, done * 100 // total))
             verify(part, sums, name)
             part.chmod(0o755)
-            target = folder / binary_name()
             os.replace(part, target)
         finally:
             part.unlink(missing_ok=True)
     except OSError as e:  # also urllib's URLError and HTTPError
         raise Error(f"Download from {base_of(releases)} failed: {getattr(e, 'reason', None) or e}") from e
     tag = release_tag(base + name)
-    version = target.with_name(target.name + VERSION_SUFFIX)
+    version = version_file(target)
     if tag:
         version.write_text(tag + "\n")
     else:
@@ -171,8 +184,10 @@ def base_of(url: str) -> str:
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     utf8_output()
+    if_newer = "--if-newer" in argv
+    argv = [a for a in argv if a != "--if-newer"]
     if not argv:
-        print("usage: python3 -m ytcrate.ytdlp_fetch FOLDER [RELEASES-URL]", file=sys.stderr)
+        print("usage: python3 -m ytcrate.ytdlp_fetch FOLDER [RELEASES-URL] [--if-newer]", file=sys.stderr)
         return 2
     releases = argv[1] if len(argv) > 1 else RELEASES
     last = [-1]
@@ -183,7 +198,7 @@ def main(argv=None) -> int:
             print(f"{PROGRESS}{percent}%", flush=True)
 
     try:
-        path = fetch(Path(argv[0]), releases, progress=progress)
+        path = fetch(Path(argv[0]), releases, progress=progress, if_newer=if_newer)
     except Error as e:
         print(e, file=sys.stderr)
         return 1
