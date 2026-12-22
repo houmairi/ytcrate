@@ -1,5 +1,5 @@
-<!-- Template for the release notes (the publishing workflow comes in a later issue). Keep it in step with the README's "Download" section. -->
-Download the file for your system below and start it; nothing else to install. yt-dlp is not included: ytcrate offers to download it from yt-dlp's own releases at the first start.
+<!-- The release notes (.github/workflows/build.yml adds the change; lines starting with <!-- are left out). Keep it in step with the README's "Download" section. -->
+Download the file for your system below and start it; nothing else to install. An installed ytcrate updates itself to this version. yt-dlp is not included: ytcrate offers to download it from yt-dlp's own releases at the first start.
 
 **ytcrate is not signed**, so Windows and macOS warn before the first start:
 

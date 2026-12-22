@@ -1103,12 +1103,78 @@ def test_write_bpm_and_key_into_files_keeps_other_programs_values(window, tmp_pa
     assert read_tags(paths[1])["initialkey"] == "8B - Energy 7"
 
 
-def test_downloadable_app_has_no_git_updates(tmp_path, monkeypatch):
+def test_downloadable_app_updates_from_releases(tmp_path, monkeypatch):
+    from ytcrate import release, system
     qt = QApplication.instance() or QApplication([])
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(app_module, "data_folder", tmp_path / "data")
     (tmp_path / "music").mkdir()
     window = make_window(qt, tmp_path)
-    window.start_updates()
-    assert window.update_process is None and not window.update_timer.isActive()
-    assert not window.auto_update.isVisible()
+    window.settings.setValue("skipped_version", "2026.12.22.2")
+    assert window.update_command(quiet=True) == system.helper(
+        "release", str(tmp_path / "data"), "--skip", "2026.12.22.2")
+    assert window.update_command(quiet=False) == system.helper("release", str(tmp_path / "data"))
+    assert window.update_command(True)[1] == "--update"  # the app runs itself for it
+    assert window.auto_update.isVisible() and window.auto_update.isChecked()
+    assert window.back_action.isVisible() is False
+
+    window.update_command = lambda quiet: [sys.executable, "-c", "print('updated'); print('ytcrate 2026.12.22.3')"]
+    window.check_updates(quiet=True)
+    window.wait(lambda: window.update_process is None)
+    assert not window.restart_button.isHidden()
+    assert "ytcrate 2026.12.22.3" in window.restart_button.toolTip()
+
+    previous = release.folder(tmp_path / "data") / release.PREVIOUS
+    previous.mkdir(parents=True)
+    (previous / "ytcrate-linux.AppImage").write_bytes(b"old")
+    (previous.parent / "previous.json").write_text('{"name": "ytcrate-linux.AppImage", "version": "2026.12.22.1"}')
+    window._show_back_action()
+    assert window.back_action.isVisible() and "2026.12.22.1" in window.back_action.text()
     window.close()
+
+
+def test_failed_update_check_is_shown_when_asked_for(window):
+    window.update_command = lambda quiet: [sys.executable, "-c", "print('failed'); print('Could not check for updates: x')"]
+    window.check_updates(quiet=True)
+    window.wait(lambda: window.update_process is None)
+    assert window.restart_button.isHidden()
+    window.check_updates()
+    window.wait(lambda: window.update_process is None)
+    assert window.statusBar().currentMessage() == "Could not check for updates: x"
+
+
+OUTDATED = "ERROR: [youtube] 00000000001: Unable to extract nsig function code; Confirm you are on the latest version using  yt-dlp -U"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the new yt-dlp is a shell script")
+def test_old_ytdlp_is_updated_after_such_a_failure(window, tmp_path, monkeypatch):
+    from test_ytdlp_fetch import release
+    from ytcrate import ytdlp_fetch
+    own = tmp_path / "bin"
+    own.mkdir()
+    (own / "yt-dlp").write_text("#!/bin/sh\necho 2026.01.01\n")
+    (own / "yt-dlp").chmod(0o755)
+    ytdlp_fetch.version_file(own / "yt-dlp").write_text("2026.01.01\n")
+    monkeypatch.setattr(yt, "own_folder", own)
+    monkeypatch.setattr(yt, "system_ytdlp", lambda: None)
+    monkeypatch.setattr(yt, "_found", False)
+    monkeypatch.setattr(app_module, "YTDLP_RELEASES", release(tmp_path / "releases", name=ytdlp_fetch.asset()))
+    window.show_tracks(tracks(1))
+    (window.music / "errors.txt").write_text(OUTDATED)
+    window.activate(0)
+    window.wait()
+    assert window.table.item(0, 0).text() == "✗ failed"
+    window.wait(lambda: window.ytdlp_update is None)
+    assert yt.ytdlp_info().version == "2026.12.12"
+    assert window.statusBar().currentMessage() == "yt-dlp updated to 2026.12.12: try the failed downloads again"
+    # A second failure soon after does not download again
+    window.check_ytdlp(failed="x")
+    assert window.ytdlp_update is None
+
+
+def test_users_own_ytdlp_gets_a_hint(window, monkeypatch):
+    monkeypatch.setattr(yt, "_found", yt.Ytdlp("/usr/bin/yt-dlp", "2025.01.01"))
+    window.check_ytdlp(failed="Track 1: Unable to extract")
+    assert window.ytdlp_update is None
+    assert "yt-dlp 2025.01.01 may be too old" in window.statusBar().currentMessage()
+    assert "yt-dlp -U" in window.statusBar().currentMessage()

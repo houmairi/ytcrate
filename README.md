@@ -14,10 +14,8 @@ start ytcrate offers to download it (see below). yt-dlp also needs
 [Deno](https://deno.com) or [Node.js](https://nodejs.org) for YouTube; ytcrate
 says so when neither is installed.
 
-The files come from the [releases](https://github.com/houmairi/ytcrate/releases).
-Until the first release is out, the newest build is on the
-[Actions](https://github.com/houmairi/ytcrate/actions/workflows/build.yml) tab:
-the newest green run on `main` → Artifacts (needs a GitHub login).
+The files come from the [releases](https://github.com/houmairi/ytcrate/releases)
+(the newest is at the top; each lists the SHA-256 of its files in `SHA256SUMS`).
 
 **ytcrate is not signed** (signing costs money every year), so Windows and macOS
 warn before the first start. This is what to do once:
@@ -41,8 +39,8 @@ warn before the first start. This is what to do once:
   `./ytcrate-linux.AppImage --appimage-extract-and-run` or install your
   distribution's `fuse` package.
 
-The downloaded app does not update itself yet (that comes later): download the
-new file. Your music folder, crates and settings stay where they are. The
+The downloaded app updates itself (see "Updates" below). Your music folder,
+crates and settings stay where they are. The
 licences of everything inside are in its `licenses` folder (in the `_internal`
 folder on Windows and Linux, `Contents/Resources` on macOS).
 
@@ -74,6 +72,14 @@ The app files are built by PyInstaller (`packaging/`, see
   confirm; Options → "Set up yt-dlp…" does it again later. A yt-dlp you
   installed yourself ([how](https://github.com/yt-dlp/yt-dlp/wiki/Installation))
   is used when there is none from ytcrate or when yours is newer.
+- **yt-dlp updates:** YouTube breaks old yt-dlp versions every few weeks, and
+  ytcrate runs yt-dlp with `--no-update`. So ytcrate looks for a new release of
+  its own copy at start when the last look is more than 3 days old, and right
+  after a download fails the way an old yt-dlp fails ("Unable to extract",
+  "nsig extraction failed", "Requested format is not available" …, at most once
+  an hour); a new one is checked against `SHA2-256SUMS` like the first. A yt-dlp
+  you installed yourself is yours to update: after such a failure the status bar
+  says how (`yt-dlp -U`, pip, winget, brew).
 - yt-dlp needs a **JavaScript runtime** for YouTube: [Deno](https://deno.com)
   or [Node.js](https://nodejs.org). ytcrate says so when neither is installed.
 - Everything runs on your computer: no server, no account, no telemetry. ytcrate
@@ -204,8 +210,24 @@ The app files are built by PyInstaller (`packaging/`, see
   every download, M4A too), so renamed or moved files are still recognised, in any format.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
-- **Updates** (git checkout only; the downloaded app does not update itself yet):
-  ytcrate runs from this git checkout. At start and every 6 hours it
+- **Updates of the downloaded app:** every push to `main` that passes the tests
+  and builds on Windows, macOS and Linux becomes a
+  [release](https://github.com/houmairi/ytcrate/releases) (version
+  `YYYY.MM.DD.N`, e.g. `2026.12.22.1`, with the three files and `SHA256SUMS`).
+  At start and every 6 hours the app asks GitHub for the latest release (no
+  login). If it is newer, it downloads the file for its system, checks its
+  SHA-256 and starts it once with `--self-test`; only if that works is it
+  installed: on Linux the AppImage file is replaced; on Windows and macOS the new
+  copy waits in ytcrate's data folder and takes the old one's place when ytcrate
+  quits. "Updated: restart" at the bottom right starts the new version,
+  otherwise the next start does. The version before is kept: Options → "Go back
+  to the previous version" (automatic updates then leave out the version you
+  went back from; "Check for updates now" installs it). Options: "Update
+  automatically" (on by default) and "Check for updates now". Not updated: the
+  Linux app when it is not started as the AppImage file, and a macOS app that
+  macOS runs from a read-only place (start it from Applications). The version
+  is in About ytcrate.
+- **Updates of the git checkout:** ytcrate runs from this git checkout. At start and every 6 hours it
   fetches `main` from GitHub in the background and installs what is new (a
   fast-forward); "Updated: restart" at the bottom right starts the new version,
   otherwise the next start does. Before installing, the new version is tried in
