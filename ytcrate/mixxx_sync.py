@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .library import flac_info, flac_tags, real_genre
+from .library import audio_info, read_tags, real_genre
 
 PREFIX = "ytcrate: "
 BACKUP_FOLDER = "ytcrate-backups"  # next to mixxxdb.sqlite
@@ -354,8 +354,8 @@ class _Plan:
                 " needs_verification) VALUES (?, ?, ?, ?, 0, 0)",
                 (path, os.path.basename(path), os.path.dirname(path), size),
             ).lastrowid
-        tags = flac_tags(path)
-        info = flac_info(path)
+        tags = read_tags(path)
+        info = audio_info(path)
         duration = info[2] if info else (entry.duration or 0)
         size = os.path.getsize(path) if os.path.exists(path) else 0
         row = {

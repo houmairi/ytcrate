@@ -12,7 +12,8 @@ for what you may download.
     python3 -m ytcrate.update   # only update ytcrate
     python3 -m pytest       # tests
 
-Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
+Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.g.
+`python3-mutagen` or `pip install mutagen`) and ffmpeg, and numpy for "Find BPM and key".
 
 - **yt-dlp** is not part of ytcrate. If none is found at the first start,
   ytcrate offers to download it: the standalone binary for your system
@@ -40,7 +41,9 @@ Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
   private playlists or when YouTube asks to sign in. It applies to downloads,
   lists and "Find BPM and key". Chrome-based browsers on Windows may refuse
   (app-bound encryption); Firefox works there.
-- **Playlist tracks** go to `~/Music/<playlist>/NNN - Title.flac` and into
+- **File format** (Options → "File format", for new downloads): see
+  [File formats](#file-formats). M4A by default.
+- **Playlist tracks** go to `~/Music/<playlist>/NNN - Title.m4a` and into
   `~/Music/archive.txt`: same layout and archive as the yt-dlp playlist command,
   so both can be mixed.
 - **Genres** (sidebar) list playlists other channels curate, found by YouTube's
@@ -77,7 +80,7 @@ Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
   of two tracks by other artists from it, at most 4 per channel, without the
   track itself. Takes about 4 s. For a file already in `~/Music`, drop it on the
   window (from Mixxx or a file manager) or paste its path into the search field:
-  the video id comes from its `purl` tag. Downloads go to `~/Music/YouTube/`
+  the video id comes from its YouTube link tag. Downloads go to `~/Music/YouTube/`
   like search results.
 - **Crates** (sidebar): your own set lists from any source. "New crate", then
   drag tracks onto it or right-click them, "Add to crate" (dropped below the
@@ -103,8 +106,8 @@ Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
   tags when it loads them and adds BPM and key when it analyses them. Without
   the window: `./ytcrate.sh --sync-mixxx` (e.g. before starting Mixxx).
 - **Genre tag**: a track from a genre playlist (or a followed playlist found
-  under a genre, or a crate entry from one) gets that genre in its FLAC `GENRE`
-  tag when it is downloaded. Right-click files, "Set genre…" for several at
+  under a genre, or a crate entry from one) gets that genre in its genre tag
+  when it is downloaded. Right-click files, "Set genre…" for several at
   once (pick or type one). yt-dlp itself puts the YouTube category ("Music",
   "Entertainment" …) there, which counts as no genre; a file with a real genre
   of its own is only overwritten after asking. The Genre column shows the tag.
@@ -114,8 +117,9 @@ Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
   over one set in Mixxx.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
-- "✓ ready" is found through the YouTube link in the FLAC tags (`purl`), so
-  renamed or moved files are still recognised.
+- "✓ ready" is found through the YouTube link in the file's tags (`purl`, in M4A
+  the comment, which yt-dlp's `--embed-metadata` writes; ytcrate adds a `purl` if a
+  download has neither), so renamed or moved files are still recognised, in any format.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
 - **Updates**: ytcrate runs from this git checkout. At start and every 6 hours it
@@ -126,6 +130,27 @@ Needs PySide6 and ffmpeg, and numpy for "Find BPM and key".
   old one stays. Nothing is installed while the checkout is on another branch or
   has changed files or own commits; the status bar says so. Options: "Update
   automatically" (on by default) and "Check for updates now".
+
+## File formats
+
+YouTube streams lossy audio: AAC (about 128 kbps, 256 kbps with YouTube Music
+Premium cookies) and Opus (about 130 kbps). No format can bring back what YouTube's
+encoder removed: FLAC or AIFF from YouTube keep the decoded lossy audio exactly, at
+5-10 times the size, and DJ software then shows it as lossless (1411 kbps). So
+ytcrate keeps YouTube's AAC stream as it is by default, without re-encoding.
+
+| Format | How | Plays in | Size |
+|---|---|---|---|
+| **M4A (AAC)**, default | YouTube's AAC stream as it is; a video without one is converted to AAC 256 kbps | Rekordbox, Serato, Traktor, Mixxx, Engine DJ, djay, CDJs/XDJs | ~1 MB/min |
+| Opus (original) | YouTube's best stream as it is | Mixxx; not Rekordbox or CDJs | ~1 MB/min |
+| MP3 320 | re-encoded: a second lossy step (small loss) | everything, also old players | ~2.4 MB/min |
+| AIFF | decoded, uncompressed: no further loss, no quality gained; no cover | everything, also old CDJs | ~10 MB/min |
+| FLAC | decoded, lossless (what ytcrate did before) | most software, CDJ-2000NXS2 and newer | ~5-6 MB/min |
+
+The setting applies to new downloads. Files already there stay as they are and keep
+working: a music folder can mix formats ("✓ ready", genres, crates, Mixxx, "Similar
+tracks" and BPM/key work for each). Tags are read and written with mutagen; a tag
+change goes into a copy that then replaces the file, so a file is never half written.
 
 ## Legal
 

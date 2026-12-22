@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from test_analyse import save, song
 from test_index import make_mixxx
+from audio import make
 from test_library import flac
 from ytcrate import app as app_module
 from ytcrate import yt
@@ -49,6 +50,11 @@ def _wait(qt, window, until=None):
         time.sleep(0.005)
 
 
+def audio_files(folder) -> list[Path]:
+    from ytcrate.library import is_audio
+    return [f for f in Path(folder).iterdir() if is_audio(f) and not f.name.startswith(".")]
+
+
 def calls(tmp_path) -> list[list[str]]:
     """The arguments of every fake yt-dlp run so far."""
     log = tmp_path / "calls.jsonl"
@@ -70,13 +76,13 @@ def test_download_missing_and_drag(window):
     window.download_missing()  # a second click must not queue anything twice
     assert len(window.queue) + len(window.running) == 8
     window.wait()
-    assert len(list(window.music.glob("p/*.flac"))) == 8
+    assert len(list(window.music.glob("p/*.m4a"))) == 8
     assert window.table.item(0, 0).text() == "✓ ready"
     assert window.table.item(8, 0).text() == "unavailable"
     assert not window.missing.isEnabled()
     items = [window.table.item(row, 1) for row in (0, 8)]
     urls = window.table.mimeData(items).urls()
-    assert [u.toLocalFile() for u in urls] == [str(window.music / "p" / "00000000001.flac")]
+    assert [u.toLocalFile() for u in urls] == [str(window.music / "p" / "00000000001.m4a")]
 
 
 def test_random_403_is_retried(window):
@@ -139,7 +145,7 @@ def test_genre_playlists_download_to_followed_without_archive(window):
     assert window.missing.text() == "Download missing (3)"
     window.download_missing()
     window.wait()
-    assert len(list(window.music.glob("Followed/Mix 0/*.flac"))) == 3
+    assert len(list(window.music.glob("Followed/Mix 0/*.m4a"))) == 3
     assert window.library.archived == set()
     assert window.table.item(0, 0).text() == "✓ ready"
 
@@ -188,15 +194,16 @@ def test_follow_survives_restart_and_unfollow_keeps_files(window, tmp_path):
         assert again.heading.text() == "Mix 0" and not again.back.isVisibleTo(again)
         assert again.follow_button.text() == "✓ Following"
         assert again.table.item(1, 0).text() == "✓ ready"
-        assert again.missing.text() == "Download missing (2)"  # 1 has no purl in the fake
+        # 1: the fake writes no link, the app did after the download
+        assert again.missing.text() == "Download missing (1)"
         again.download_missing()
         again.wait()
-        assert len(list(folder.glob("*.flac"))) == 3
+        assert len(audio_files(folder)) == 3  # an old FLAC next to new M4As
         assert again.library.archived == set()
 
         again.follow_button.click()  # unfollow
         assert again.followed.count() == 1 and again.follow_button.text() == "Follow"
-        assert len(list(folder.glob("*.flac"))) == 3
+        assert len(audio_files(folder)) == 3  # an old FLAC next to new M4As
     finally:
         again.close()
 
@@ -213,7 +220,7 @@ def test_pasted_playlist_link_can_be_followed(window):
     assert (saved.title, saved.channel, saved.genre) == ("List PLpasted", "Curator", "")
     window.download_missing()
     window.wait()
-    assert len(list(window.music.glob("Followed/List PLpasted/*.flac"))) == 3
+    assert len(list(window.music.glob("Followed/List PLpasted/*.m4a"))) == 3
 
     window.search.setText("https://www.youtube.com/playlist?list=PLpasted")
     window.run_search()  # known now: opens under the saved title
@@ -344,7 +351,7 @@ def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
     window.activate(0)
     window.wait()
     row = window.index.get("00000000001")
-    path = str(window.music / "Followed" / "Mix 2" / "00000000001.flac")
+    path = str(window.music / "Followed" / "Mix 2" / "00000000001.m4a")
     assert row["path"] == path and row["bpm"] is None
     assert (row["title"], row["playlist"], row["genre"]) == ("Track 1", "Mix 2", "Afro House")
     assert row["source"] == "https://www.youtube.com/playlist?list=PL002"
@@ -425,7 +432,7 @@ def test_similar_tracks_from_a_track(window):
     # download and drag as for a search: YouTube/ folder, not in the archive
     window.activate(0)
     window.wait()
-    path = window.music / "YouTube" / f"{ids[0]}.flac"
+    path = window.music / "YouTube" / f"{ids[0]}.m4a"
     assert window.table.item(0, 0).text() == "✓ ready"
     assert window.table.mimeData([window.table.item(0, 1)]).urls()[0].toLocalFile() == str(path)
     assert window.library.archived == set()
@@ -544,8 +551,8 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
     assert crate_titles(window) == [radio[0].title, "Found 1", "Found 3", radio[1].title, "Track 1"]
 
     lines = (tmp_path / "music" / "Playlists" / "Friday： late.m3u").read_text().splitlines()
-    assert lines[0] == "#EXTM3U" and "../Own/00000000001.flac" == lines[-1]
-    assert [line for line in lines if not line.startswith("#")] == ["../Own/00000000001.flac"]
+    assert lines[0] == "#EXTM3U" and "../Own/00000000001.m4a" == lines[-1]
+    assert [line for line in lines if not line.startswith("#")] == ["../Own/00000000001.m4a"]
 
     window.close()
     again = make_window(qt, tmp_path)
@@ -562,9 +569,9 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
         # each into the folder of its source: the own track keeps its playlist (and archive)
         assert yt.uses_archive(again.tracks[4]) and not yt.uses_archive(again.tracks[1])
         paths = [l for l in again.crates["Friday： late"].file.read_text().splitlines() if not l.startswith("#")]
-        assert paths == [f"../YouTube/{radio[0].id}.flac", "../YouTube/search00001.flac",
-                         "../YouTube/search00003.flac", f"../YouTube/{radio[1].id}.flac",
-                         "../Own/00000000001.flac"]
+        assert paths == [f"../YouTube/{radio[0].id}.m4a", "../YouTube/search00001.m4a",
+                         "../YouTube/search00003.m4a", f"../YouTube/{radio[1].id}.m4a",
+                         "../Own/00000000001.m4a"]
 
         again.rename_crate("Friday： late", "Saturday")
         assert again.heading.text() == "Crate: Saturday (5 tracks)"
@@ -574,7 +581,7 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
         again.delete_crate("Saturday", ask=False)
         assert sorted(again.crates) == ["Spare"] and again.crate is None and again.tracks == []
         assert not (again.music / "Playlists" / "Saturday.m3u").exists()
-        assert len(list(again.music.glob("YouTube/*.flac"))) == 4  # files stay
+        assert len(list(again.music.glob("YouTube/*.m4a"))) == 4  # files stay
     finally:
         again.close()
 
@@ -655,7 +662,7 @@ def test_sync_mixxx_command(tmp_path, capsys):
 
 
 def test_genre_playlist_downloads_get_the_genre_tag(window):
-    from ytcrate.library import flac_tags
+    from ytcrate.library import read_tags, video_id
 
     window.open_genre("Afro House")
     window.wait(lambda: window.genre_playlists and not window.count_processes)
@@ -663,16 +670,17 @@ def test_genre_playlist_downloads_get_the_genre_tag(window):
     window.wait(lambda: window.tracks)
     window.activate(0)
     window.wait()
-    path = window.music / "Followed" / "Mix 0" / "00000000001.flac"
-    assert flac_tags(path)["genre"] == "Afro House"  # over yt-dlp's "Music"
+    path = window.music / "Followed" / "Mix 0" / "00000000001.m4a"
+    assert read_tags(path)["genre"] == "Afro House"  # over yt-dlp's "Music"
+    assert video_id(path) == "00000000001"  # the fake wrote no link: the app did
     assert window.table.item(0, app_module.GENRE).text() == "Afro House"
     assert window.table.item(1, app_module.GENRE).text() == "Afro House"  # what it will get
-    assert window.statusBar().currentMessage() == "Ready: 00000000001.flac"
+    assert window.statusBar().currentMessage() == "Ready: 00000000001.m4a"
     # a search result has no genre: YouTube's category stays in the file, shown as none
     window.show_tracks([yt.Track("search00001", "Found 1")])
     window.activate(0)
     window.wait()
-    assert flac_tags(window.music / "YouTube" / "search00001.flac")["genre"] == "Music"
+    assert read_tags(window.music / "YouTube" / "search00001.m4a")["genre"] == "Music"
     assert window.table.item(0, app_module.GENRE).text() == ""
 
 
@@ -688,7 +696,7 @@ def test_set_genre_of_several_files_asks_before_overwriting(window, tmp_path):
     import sqlite3
 
     from test_mixxx_sync import SCHEMA
-    from ytcrate.library import flac_tags, set_genre
+    from ytcrate.library import read_tags, set_genre
 
     window.show_tracks(tracks(4))
     window.download(window.tracks[:3])
@@ -699,11 +707,11 @@ def test_set_genre_of_several_files_asks_before_overwriting(window, tmp_path):
     asked = []
     window.ask_overwrite = lambda clash, genre, total: asked.append((clash, genre, total))  # None: cancel
     assert window.set_genre(window.tracks, "Techno") == 0
-    assert asked == [(["Soul"], "Techno", 3)] and flac_tags(paths[1])["genre"] == "Music"
+    assert asked == [(["Soul"], "Techno", 3)] and read_tags(paths[1])["genre"] == "Music"
 
     window.ask_overwrite = lambda *_: False  # keep theirs
     assert window.set_genre(window.tracks, "  Techno ") == 2  # the 4th has no file
-    assert [flac_tags(p)["genre"] for p in paths[:3]] == ["Soul", "Techno", "Techno"]
+    assert [read_tags(p)["genre"] for p in paths[:3]] == ["Soul", "Techno", "Techno"]
     assert [window.table.item(r, app_module.GENRE).text() for r in range(3)] == ["Soul", "Techno", "Techno"]
     assert window.index.get(window.tracks[1].id) is not None and window.index.get(window.tracks[1].id)["genre"] == "Techno"
 
@@ -899,3 +907,56 @@ def test_about_box(window, monkeypatch):
     monkeypatch.setattr(yt, "js_runtime", lambda: None)
     text = window.about_text()
     assert "Set up yt-dlp" in text and "Deno" in text
+
+
+def test_file_format_setting_applies_to_new_downloads(window, tmp_path):
+    from ytcrate.library import read_tags, video_id
+
+    names = [a.text() for a in window.format_menu.actions()]
+    assert names == ["M4A (AAC) (default)", "Opus (original)", "MP3 320", "AIFF", "FLAC"]
+    assert window.audio_format == "m4a" and window.format_actions.checkedAction().data() == "m4a"
+    window.open_genre("Afro House")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    window.open_genre_playlist(0)
+    window.wait(lambda: window.tracks)
+    folder = window.music / "Followed" / "Mix 0"
+    for row, kind in enumerate(["aiff", "opus", "mp3"]):
+        window.set_audio_format(kind)
+        window.activate(row)
+        window.wait()
+        path = folder / f"{window.tracks[row].id}.{kind}"
+        assert window.library.path(window.tracks[row].id) == str(path)
+        assert window.table.item(row, 0).text() == "✓ ready"
+        assert read_tags(path)["genre"] == "Afro House" and video_id(path) == window.tracks[row].id
+    args = calls(tmp_path)[-3:]
+    assert args[0][args[0].index("--recode-video") + 1] == "aiff" and "--embed-thumbnail" not in args[0]
+    assert args[2][args[2].index("--audio-format") + 1] == "mp3"
+    assert window.format_actions.checkedAction().data() == "mp3"
+    assert window.statusBar().currentMessage() == f"Ready: {window.tracks[2].id}.mp3"
+
+    window.set_audio_format("nonsense")
+    assert window.audio_format == "m4a"
+    window.set_audio_format("flac")
+    window.close()
+    again = make_window(QApplication.instance(), tmp_path)
+    try:
+        assert again.audio_format == "flac" and again.format_actions.checkedAction().data() == "flac"
+        assert len(audio_files(folder)) == 3  # found again after a restart, every format
+        again.library.scan()
+        assert {Path(p).suffix for p in again.library.files.values()} == {".aiff", ".opus", ".mp3"}
+    finally:
+        again.close()
+
+
+@pytest.mark.parametrize("kind", ["m4a", "mp3", "aiff", "opus"])
+def test_similar_tracks_from_a_file_of_any_format(window, kind):
+    # where yt-dlp puts the link: M4A only has the comment
+    file = make(window.music / "Set" / f"Love.{kind}", {
+        "title": "Love in the Sky", "comment": "https://www.youtube.com/watch?v=VXGynIEVjfo",
+        "purl": "https://www.youtube.com/watch?v=VXGynIEVjfo"})
+    window.search.setText(f"file://{file}")
+    window.run_search()
+    assert window.heading.text() == "Similar to: Love in the Sky …"
+    window.wait(lambda: window.tracks)
+    assert len(window.tracks) == 25
+    assert window.file_seed(str(make(window.music / f"own.{kind}", {"title": "own"}))) is None

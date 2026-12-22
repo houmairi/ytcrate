@@ -62,3 +62,20 @@ def test_entries_of_other_tools_are_kept(tmp_path):
     crate.save()
     assert crates.load(file).foreign == crate.foreign
     assert "../yt.flac" in file.read_text()
+
+
+def test_youtube_files_of_any_format_in_other_tools_m3u(tmp_path):
+    from audio import make
+
+    folder = tmp_path / "Playlists"
+    folder.mkdir()
+    make(tmp_path / "a.m4a", {"title": "Love", "artist": "Laurent",  # M4A: the link in the comment
+                              "comment": "https://www.youtube.com/watch?v=VXGynIEVjfo"})
+    make(tmp_path / "b.mp3", {"title": "Two", "purl": "https://www.youtube.com/watch?v=00000000002"})
+    make(tmp_path / "own.m4a", {"title": "Own"})
+    file = folder / "set.m3u"
+    file.write_text("#EXTM3U\n../a.m4a\n../own.m4a\n../b.mp3\n")
+    crate = crates.load(file)
+    assert [(t.id, t.title, t.channel) for t in crate.tracks] == [
+        ("VXGynIEVjfo", "Love", "Laurent"), ("00000000002", "Two", "")]
+    assert crate.paths["VXGynIEVjfo"] == str(tmp_path / "a.m4a") and crate.foreign == ["../own.m4a"]

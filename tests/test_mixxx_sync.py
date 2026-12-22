@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from audio import CODECS, make
 from test_library import flac
 from ytcrate import crates, mixxx_sync, yt
-from ytcrate.library import flac_info
+from ytcrate.library import audio_info
 from ytcrate.mixxx_sync import Entry, Running, sync
 
 # The tables ytcrate writes, as Mixxx 2.5 (schema 39) has them
@@ -34,16 +35,9 @@ CREATE TABLE library (id INTEGER PRIMARY KEY AUTOINCREMENT, artist varchar(64), 
 """
 
 
-def streaminfo(rate=48000, channels=2, samples=48000 * 3):
-    bits = (rate << 44) | ((channels - 1) << 41) | (15 << 36) | samples
-    return bytes(10) + bits.to_bytes(8, "big") + bytes(16)
-
-
 def flac_file(path, title, artist="Band"):
-    data = bytearray(flac([f"TITLE={title}", f"ARTIST={artist}", "GENRE=House"]))
-    data[8:42] = streaminfo()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(bytes(data))
+    path.write_bytes(flac([f"TITLE={title}", f"ARTIST={artist}", "GENRE=House"]))
     return str(path)
 
 
@@ -191,10 +185,23 @@ def test_entries_are_the_downloaded_tracks_in_crate_order(tmp_path):
         (str(tmp_path / "x" / "b.flac"), "B", "Chan", 61)]
 
 
-def test_flac_info(tmp_path):
-    assert flac_info(flac_file(tmp_path / "a.flac", "a")) == (48000, 2, 3.0)
+def test_audio_info(tmp_path):
+    assert audio_info(flac_file(tmp_path / "a.flac", "a")) == (48000, 2, 3.0)
     (tmp_path / "b.flac").write_bytes(b"fLaC")
-    assert flac_info(tmp_path / "b.flac") is None and flac_info(tmp_path / "none.flac") is None
+    assert audio_info(tmp_path / "b.flac") is None and audio_info(tmp_path / "none.flac") is None
+
+
+@pytest.mark.parametrize("kind", [k for k in CODECS if k != "flac"])
+def test_files_of_every_format_go_into_mixxx(mixxx, tmp_path, kind):
+    db, known = mixxx
+    new = str(make(tmp_path / "music" / "YouTube" / f"new.{kind}",
+                   {"title": "New", "artist": "Band", "genre": "House"}, seconds=1))
+    assert sync(db, {"Friday": [Entry(new), Entry(known)]}, lambda: False).added == 1
+    assert playlist(db, "ytcrate: Friday") == ["New", "Known"]
+    ((artist, genre, duration, rate, channels, filetype, bitrate),) = query(
+        db, "SELECT artist, genre, duration, samplerate, channels, filetype, bitrate FROM library WHERE title = 'New'")
+    assert (artist, genre, rate, channels, filetype) == ("Band", "House", 48000, 2, kind)
+    assert 0.95 < duration < 1.1 and bitrate > 0
 
 
 def test_genres_go_into_mixxx_over_none_and_youtube_categories(mixxx, tmp_path):

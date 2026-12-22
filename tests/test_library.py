@@ -4,11 +4,22 @@ from pathlib import Path
 
 import pytest
 
-from ytcrate import library
-from ytcrate.library import Library, flac_info, flac_tags, real_genre, set_genre, video_id
+from audio import CODECS, make
+from ytcrate.library import (
+    Library, audio_info, is_audio, read_tags, real_genre, set_genre, set_tags, video_id,
+)
+
+URL = "https://www.youtube.com/watch?v=VXGynIEVjfo"
+FORMATS = list(CODECS)  # m4a opus mp3 aiff flac
+
+
+def streaminfo(rate=48000, channels=2, samples=48000 * 3):
+    bits = (rate << 44) | ((channels - 1) << 41) | (15 << 36) | samples
+    return bytes(10) + bits.to_bytes(8, "big") + bytes(16)
 
 
 def flac(tags, picture=b"", padding=None):
+    """A FLAC header as yt-dlp writes it (3 s of 48 kHz stereo), without audio frames."""
     def block(kind, data, last=False):
         return bytes([kind | (0x80 if last else 0)]) + len(data).to_bytes(3, "big") + data
 
@@ -17,50 +28,81 @@ def flac(tags, picture=b"", padding=None):
         return struct.pack("<I", len(raw)) + raw
 
     comments = text("vendor") + struct.pack("<I", len(tags)) + b"".join(text(t) for t in tags)
+    # a cover as yt-dlp embeds it: type 3 (front), MIME type, description, size, data
+    cover = struct.pack(">I", 3) + text_be("image/png") + text_be("") + bytes(16) + text_be(picture)
+    pictures = block(6, cover) if picture else b""
     if padding is None:
-        return b"fLaC" + block(0, bytes(34)) + block(6, picture) + block(4, comments, last=True)
-    return b"fLaC" + block(0, bytes(34)) + block(4, comments) + block(6, picture) + block(1, bytes(padding), last=True)
+        return b"fLaC" + block(0, streaminfo()) + pictures + block(4, comments, last=True)
+    return b"fLaC" + block(0, streaminfo()) + block(4, comments) + pictures + block(1, bytes(padding), last=True)
 
 
-def blocks(path):
-    """[(type, size)] of a FLAC file's metadata, and the bytes after it."""
-    data, pos, found = Path(path).read_bytes(), 4, []
-    while True:
-        kind, size = data[pos] & 0x7F, int.from_bytes(data[pos + 1 : pos + 4], "big")
-        found.append((kind, size))
-        pos += 4 + size
-        if data[pos - 4 - size] & 0x80:
-            return found, data[pos:]
+def text_be(s) -> bytes:
+    raw = s.encode() if isinstance(s, str) else s
+    return struct.pack(">I", len(raw)) + raw
 
 
 def test_reads_id_behind_a_cover_picture(tmp_path):
     file = tmp_path / "a.flac"
-    file.write_bytes(flac(["TITLE=Ä=b", "purl=https://www.youtube.com/watch?v=VXGynIEVjfo"], b"x" * 70000))
-    assert flac_tags(file)["title"] == "Ä=b"
+    file.write_bytes(flac(["TITLE=Ä=b", f"purl={URL}"], b"x" * 70000))
+    assert read_tags(file)["title"] == "Ä=b"
     assert video_id(file) == "VXGynIEVjfo"
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_reads_the_link_where_yt_dlp_puts_it(tmp_path, kind):
+    """--embed-metadata (ffmpeg) writes the link into purl and comment; M4A keeps only the
+    comment, FLAC and Opus get the description in the comment first."""
+    description = "Remix of https://youtu.be/AAAAAAAAAAA"
+    comment = URL if kind in ("m4a", "aiff", "mp3") else f"{description};{URL}"
+    file = make(tmp_path / f"a.{kind}", {"title": "Love", "artist": "Laurent", "genre": "Music",
+                                         "purl": URL, "comment": comment, "description": description})
+    tags = read_tags(file)
+    assert (tags["title"], tags["artist"], tags["genre"]) == ("Love", "Laurent", "Music")
+    assert video_id(file) == "VXGynIEVjfo"
+    rate, channels, seconds = audio_info(file)
+    assert (rate, channels) == (48000, 2) and 0.15 < seconds < 0.3
+
+
+def test_a_description_with_links_is_no_video_link(tmp_path):
+    assert video_id("x", {"comment": "Remix of https://youtu.be/AAAAAAAAAAA;" + URL}) is None
+    assert video_id("x", {"comment": "https://youtu.be/AAAAAAAAAAA;" + URL}) is None
+    assert video_id("x", {"comment": f" {URL} "}) == "VXGynIEVjfo"
+    assert video_id("x", {"comment": URL, "purl": "https://youtu.be/BBBBBBBBBBB"}) == "BBBBBBBBBBB"
 
 
 def test_broken_files_are_ignored(tmp_path):
     for number, data in enumerate([b"", b"ID3", b"fLaC", b"fLaC\x84\x00\x00\x08\xff\xff\xff\xff\x00\x00\x00\x00"]):
-        file = tmp_path / f"{number}.flac"
-        file.write_bytes(data)
-        assert video_id(file) is None
+        for kind in FORMATS:
+            file = tmp_path / f"{number}.{kind}"
+            file.write_bytes(data)
+            assert video_id(file) is None and read_tags(file) == {} and audio_info(file) is None
 
 
-def test_scan_archive_and_deleted_file(tmp_path):
+def test_scan_finds_every_format(tmp_path):
     (tmp_path / "dec 2026").mkdir()
     file = tmp_path / "dec 2026" / "001 - x.flac"
-    file.write_bytes(flac(["PURL=https://www.youtube.com/watch?v=VXGynIEVjfo"]))
+    file.write_bytes(flac([f"PURL={URL}"]))
+    for number, kind in enumerate(FORMATS):
+        link = f"https://youtu.be/{number:011d}"  # M4A: only in the comment
+        make(tmp_path / "YouTube" / f"t.{kind}", {"purl": link, "comment": link, "genre": "Soul"})
+    make(tmp_path / "YouTube" / "t.wav", {"comment": "https://youtu.be/wav00000000"})
+    make(tmp_path / "YouTube" / "own.m4a", {"genre": "Soul"})  # no link: not from YouTube
     (tmp_path / "archive.txt").write_text("youtube VXGynIEVjfo\nyoutube aaaaaaaaaaa\n\n")
     library = Library(tmp_path)
     library.scan()
     assert library.path("VXGynIEVjfo") == str(file)
+    m4a = str(tmp_path / "YouTube" / "t.m4a")
+    assert library.files == {"VXGynIEVjfo": str(file)} | {
+        f"{n:011d}": str(tmp_path / "YouTube" / f"t.{k}") for n, k in enumerate(FORMATS)}
+    assert library.genre(m4a) == "Soul"
     assert library.archived == {"VXGynIEVjfo", "aaaaaaaaaaa"}
     file.unlink()
     assert library.path("VXGynIEVjfo") is None
 
 
-AUDIO = bytes(range(256)) * 40
+def test_is_audio():
+    assert all(is_audio(f"/m/a b.{k.upper()}") for k in [*FORMATS, "aif", "ogg"])
+    assert not is_audio("/m/a.m3u") and not is_audio("/m/.a.flac.ytcrate-tmp")
 
 
 def test_real_genre():
@@ -68,58 +110,85 @@ def test_real_genre():
     assert real_genre(" Deep House ") == "Deep House"
 
 
-def test_set_genre_in_the_padding(tmp_path):
-    """Like yt-dlp's files: STREAMINFO, tags, cover, padding. Only the header changes."""
-    file = tmp_path / "a.flac"
-    file.write_bytes(flac(["TITLE=x", "GENRE=Music", "genre=Other", "PURL=u"], b"p" * 3000, 500) + AUDIO)
-    size, inode = file.stat().st_size, file.stat().st_ino
-    set_genre(file, "Drum & Bass")
-    assert flac_tags(file) == {"title": "x", "purl": "u", "genre": "Drum & Bass"}
-    assert file.stat().st_size == size and file.stat().st_ino == inode
-    found, audio = blocks(file)
-    assert [k for k, _ in found] == [0, 4, 6, 1] and audio == AUDIO
-    assert found[2][1] == 3000
+def decoded(path) -> bytes:
+    """The audio as samples (ffmpeg): a tag change must not touch it."""
+    import subprocess
+    return subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "s16le", "-"],
+                          capture_output=True, check=True).stdout
 
 
-def test_set_genre_rewrites_the_file_without_room(tmp_path):
-    file = tmp_path / "a.flac"
-    file.write_bytes(flac(["TITLE=x"], b"p" * 100) + AUDIO)
+@pytest.mark.parametrize("kind", FORMATS)
+def test_set_genre_in_every_format(tmp_path, kind):
+    file = make(tmp_path / f"a.{kind}", {"title": "x", "genre": "Music", "purl": URL, "comment": URL})
     os.chmod(file, 0o640)
-    set_genre(file, "Hip-Hop " * 20)
-    assert flac_tags(file)["genre"] == "Hip-Hop " * 20
-    found, audio = blocks(file)
-    assert [k for k, _ in found] == [0, 4, 6, 1] and found[3][1] == library.NEW_PADDING
-    assert audio == AUDIO and os.stat(file).st_mode & 0o777 == 0o640
-    assert list(tmp_path.iterdir()) == [file]
-    set_genre(file, "Ä")  # now it fits
-    assert flac_tags(file)["genre"] == "Ä" and blocks(file)[1] == AUDIO
+    audio = decoded(file)
+    set_genre(file, "Drum & Bass")
+    tags = read_tags(file)
+    assert (tags["genre"], tags["title"]) == ("Drum & Bass", "x") and video_id(file) == "VXGynIEVjfo"
+    set_genre(file, "Hip-Hop " * 200)  # bigger than any padding
+    set_genre(file, "Ä")
+    assert read_tags(file)["genre"] == "Ä" and decoded(file) == audio
+    assert os.stat(file).st_mode & 0o777 == 0o640 and list(tmp_path.iterdir()) == [file]
+    assert audio_info(file)[:2] == (48000, 2)
 
 
-def test_set_genre_adds_missing_tags(tmp_path):
+@pytest.mark.parametrize("kind", FORMATS)
+def test_set_tags_on_a_file_without_tags_and_removing_one(tmp_path, kind):
+    file = make(tmp_path / f"a.{kind}")
+    set_tags(file, {"purl": URL, "GENRE": "House"})
+    assert video_id(file) == "VXGynIEVjfo" and read_tags(file)["genre"] == "House"
+    set_tags(file, {"genre": ""})
+    assert "genre" not in read_tags(file) and video_id(file) == "VXGynIEVjfo"
+
+
+def test_set_genre_replaces_every_genre_in_any_case(tmp_path):
     file = tmp_path / "a.flac"
-    file.write_bytes(b"fLaC" + bytes([0x80]) + (34).to_bytes(3, "big") + bytes(34) + AUDIO)
+    file.write_bytes(flac(["TITLE=x", "GENRE=Music", "genre=Other", "PURL=u"], b"p" * 3000, 500))
+    set_genre(file, "Drum & Bass")
+    assert read_tags(file) == {"title": "x", "purl": "u", "genre": "Drum & Bass"}
+
+
+def test_id3_version_is_kept(tmp_path):
+    from mutagen.id3 import ID3
+    file = make(tmp_path / "a.mp3", {"genre": "Music"})
+    tags = ID3(file)
+    tags.save(v2_version=3)
     set_genre(file, "House")
-    assert flac_tags(file) == {"genre": "House"} and blocks(file)[1] == AUDIO
-    assert flac_info(file) is None  # the STREAMINFO is kept as it was (zeros)
+    assert ID3(file).version[:2] == (2, 3) and read_tags(file)["genre"] == "House"
 
 
 @pytest.mark.parametrize("data", [b"", b"ID3", b"fLaC", b"fLaC\x84\x00\x00\x08\xff\xff\xff\xff\x00\x00\x00\x00"])
-def test_set_genre_refuses_broken_files(tmp_path, data):
-    file = tmp_path / "a.flac"
+@pytest.mark.parametrize("kind", ["flac", "m4a", "mp3"])
+def test_set_genre_refuses_broken_files(tmp_path, data, kind):
+    file = tmp_path / f"a.{kind}"
     file.write_bytes(data)
     with pytest.raises(ValueError):
         set_genre(file, "House")
-    assert file.read_bytes() == data
+    assert file.read_bytes() == data and list(tmp_path.iterdir()) == [file]
+
+
+def test_a_failed_write_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    file = make(tmp_path / "a.m4a", {"genre": "Music"})
+    before = file.read_bytes()
+    from mutagen.mp4 import MP4
+
+    def broken(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(MP4, "save", broken)
+    with pytest.raises(OSError):
+        set_genre(file, "House")
+    assert file.read_bytes() == before and list(tmp_path.iterdir()) == [file]
 
 
 def test_library_genres(tmp_path):
     file = tmp_path / "a.flac"
-    file.write_bytes(flac(["PURL=https://www.youtube.com/watch?v=VXGynIEVjfo", "GENRE=Music"], padding=100))
+    file.write_bytes(flac([f"PURL={URL}", "GENRE=Music"], padding=100))
     lib = Library(tmp_path)
     lib.scan()
     assert lib.genres == {str(file): "Music"} and lib.genre(str(file)) == ""
     lib.set_genre(str(file), "Techno")
-    assert lib.genre(str(file)) == "Techno" and flac_tags(file)["genre"] == "Techno"
-    other = tmp_path / "b.flac"
-    other.write_bytes(flac(["GENRE=Soul"]))
+    assert lib.genre(str(file)) == "Techno" and read_tags(file)["genre"] == "Techno"
+    other = tmp_path / "b.m4a"
+    make(other, {"genre": "Soul"})
     assert lib.genre(str(other)) == "Soul"  # read when first asked

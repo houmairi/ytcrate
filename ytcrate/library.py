@@ -1,14 +1,23 @@
-"""What is already on disk: maps YouTube video ids to files in the music folder."""
+"""What is already on disk: maps YouTube video ids to files in the music folder.
+
+Tags are read and written with mutagen for every format ytcrate downloads (M4A, Opus,
+MP3, AIFF, FLAC) and the ones a music folder has besides (Ogg)."""
 
 import os
 import re
 import shutil
-import struct
 from pathlib import Path
 
+import mutagen
+from mutagen.id3 import ID3, TXXX
+from mutagen.mp4 import MP4FreeForm, MP4Tags
+from mutagen.oggopus import OggOpus
+
 ID_IN_URL = re.compile(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})")
-STREAMINFO, PADDING, VORBIS_COMMENT = 0, 1, 4
-NEW_PADDING = 8192  # left in a file that had to be rewritten, for the next tag change
+# A comment that is only a video's link (yt-dlp writes it there in M4A and AIFF). In FLAC
+# and Opus the comment is the description first, which can link other videos: not those.
+LINK_ONLY = re.compile(r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{11})(?:[&#][^\s;]*)?")
+SUFFIXES = (".m4a", ".opus", ".ogg", ".mp3", ".aiff", ".aif", ".flac")
 # yt-dlp writes the video's YouTube category into GENRE: that is no genre of the music
 YOUTUBE_CATEGORIES = {
     "autos & vehicles", "comedy", "education", "entertainment", "film & animation", "gaming",
@@ -16,60 +25,87 @@ YOUTUBE_CATEGORIES = {
     "people & blogs", "pets & animals", "science & technology", "shows", "sports", "trailers",
     "travel & events",
 }
+# Tag names (as in Vorbis comments, lower-case) and where M4A and ID3 (MP3, AIFF) keep them;
+# any other name goes into a free-form atom / a TXXX frame of that name, like yt-dlp's "purl"
+MP4_KEYS = {
+    "title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "albumartist": "aART",
+    "date": "\xa9day", "genre": "\xa9gen", "composer": "\xa9wrt", "comment": "\xa9cmt",
+    "description": "desc",
+}
+ID3_KEYS = {
+    "title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2", "date": "TDRC",
+    "genre": "TCON", "composer": "TCOM", "tracknumber": "TRCK",
+}
+FREEFORM = "----:com.apple.iTunes:"
 
 
-def flac_tags(path) -> dict[str, str]:
-    """Read the tags of a FLAC file (keys lower-case). Returns {} if unreadable."""
+def is_audio(path) -> bool:
+    return str(path).lower().endswith(SUFFIXES)
+
+
+def _open(path):
+    """The mutagen file, or None if it is no audio file mutagen knows or is broken."""
     try:
-        with open(path, "rb") as f:
-            if f.read(4) != b"fLaC":
-                return {}
-            last = False
-            while not last:
-                head = f.read(4)
-                if len(head) < 4:
-                    return {}
-                last = bool(head[0] & 0x80)
-                size = int.from_bytes(head[1:], "big")
-                if head[0] & 0x7F == VORBIS_COMMENT:
-                    return _parse_comments(f.read(size))
-                f.seek(size, os.SEEK_CUR)
-    except (OSError, struct.error, IndexError):
-        pass
-    return {}
+        return mutagen.File(path)
+    except Exception:  # mutagen raises its own errors, and struct / index errors on junk
+        return None
 
 
-def flac_info(path) -> tuple[int, int, float] | None:
-    """(sample rate, channels, seconds) from a FLAC file's STREAMINFO, or None if unreadable."""
+def read_tags(path) -> dict[str, str]:
+    """The tags of an audio file, keys lower-case as in Vorbis comments (the first value of
+    each). Returns {} if unreadable."""
+    audio = _open(path)
     try:
-        with open(path, "rb") as f:
-            head = f.read(8)
-            data = f.read(34)
-    except OSError:
+        return _tags_of(audio.tags) if audio is not None and audio.tags is not None else {}
+    except Exception:
+        return {}
+
+
+def _tags_of(tags) -> dict[str, str]:
+    found = {}
+    if isinstance(tags, ID3):
+        names = {frame: key for key, frame in ID3_KEYS.items()}
+        later = {}  # comment frames: after a TXXX "comment" (which yt-dlp writes)
+        for frame in tags.values():
+            if frame.FrameID == "TXXX" and frame.text:
+                found.setdefault(frame.desc.lower(), str(frame.text[0]))
+            elif frame.FrameID == "COMM" and frame.text and frame.desc != "ID3v1 Comment":
+                later.setdefault("comment", str(frame.text[0]))
+            elif frame.FrameID in names and frame.text:
+                value = frame.genres[0] if frame.FrameID == "TCON" and frame.genres else frame.text[0]
+                found.setdefault(names[frame.FrameID], str(value))
+        for key, value in later.items():
+            found.setdefault(key, value)
+    elif isinstance(tags, MP4Tags):
+        names = {atom: key for key, atom in MP4_KEYS.items()}
+        for atom, values in tags.items():
+            key = names.get(atom) or (atom[len(FREEFORM):].lower() if atom.startswith(FREEFORM) else None)
+            if key is None and atom == "trkn":
+                key = "tracknumber"
+            if key is None or not values:
+                continue
+            value = values[0]
+            if isinstance(value, bytes):
+                value = value.decode("utf-8", "replace")
+            elif isinstance(value, tuple):
+                value = str(value[0])
+            found.setdefault(key, str(value))
+    else:  # Vorbis comments (FLAC, Ogg): a list of (key, value)
+        for key, value in tags:
+            found.setdefault(key.lower(), value)
+    return found
+
+
+def audio_info(path) -> tuple[int, int, float] | None:
+    """(sample rate, channels, seconds) of an audio file, or None if unreadable."""
+    audio = _open(path)
+    if audio is None:
         return None
-    if len(head) < 8 or head[:4] != b"fLaC" or head[4] & 0x7F != 0 or len(data) < 34:
-        return None
-    bits = int.from_bytes(data[10:18], "big")  # 20 rate, 3 channels-1, 5 bits-1, 36 samples
-    rate, channels, samples = bits >> 44, ((bits >> 41) & 0x7) + 1, bits & 0xFFFFFFFFF
+    info = audio.info
+    rate = getattr(info, "sample_rate", 0) or (48000 if isinstance(audio, OggOpus) else 0)
     if not rate:
         return None
-    return rate, channels, samples / rate
-
-
-def _parse_comments(data: bytes) -> dict[str, str]:
-    def u32(pos):
-        return struct.unpack_from("<I", data, pos)[0]
-
-    pos = 4 + u32(0)  # skip the vendor string
-    count = u32(pos)
-    pos += 4
-    tags = {}
-    for _ in range(count):
-        size = u32(pos)
-        key, _, value = data[pos + 4 : pos + 4 + size].decode("utf-8", "replace").partition("=")
-        tags.setdefault(key.lower(), value)
-        pos += 4 + size
-    return tags
+    return rate, getattr(info, "channels", 0) or 0, float(getattr(info, "length", 0) or 0)
 
 
 def real_genre(genre: str | None) -> str:
@@ -79,103 +115,82 @@ def real_genre(genre: str | None) -> str:
 
 
 def set_genre(path, genre: str):
-    """Write GENRE (replacing every GENRE there is) into a FLAC file. Raises OSError / ValueError.
-
-    Like metaflac: the tags are rewritten in place if they fit into the space of the old
-    ones plus the padding, else the file is written anew next to it and moved over it.
-    """
+    """Write GENRE (replacing every GENRE there is) into an audio file. Raises OSError / ValueError."""
     set_tags(path, {"GENRE": genre})
 
 
 def set_tags(path, tags: dict[str, str]):
+    """Write tags (names in any case, as in Vorbis comments; "" removes one) into an audio
+    file. Raises OSError / ValueError.
+
+    Never a half-written file: the tags go into a copy next to it, which is then moved
+    over it."""
     path = Path(path)
-    with open(path, "rb") as f:
-        if f.read(4) != b"fLaC":
-            raise ValueError("not a FLAC file")
-        blocks, last = [], False
-        while not last:
-            head = f.read(4)
-            if len(head) < 4:
-                raise ValueError("broken FLAC header")
-            last = bool(head[0] & 0x80)
-            size = int.from_bytes(head[1:], "big")
-            data = f.read(size)
-            if len(data) < size:
-                raise ValueError("broken FLAC header")
-            blocks.append((head[0] & 0x7F, data))
-        audio = f.tell()
-    if not blocks or blocks[0][0] != STREAMINFO:
-        raise ValueError("broken FLAC header")
-    old = next((data for kind, data in blocks if kind == VORBIS_COMMENT), None)
-    comment = _build_comments(old, tags)
-    if len(comment) >= 1 << 24:
-        raise ValueError("tags too long")
-    kept = [(kind, data) for kind, data in blocks if kind not in (PADDING, VORBIS_COMMENT)]
-    kept.insert(1, (VORBIS_COMMENT, comment))
-    used = sum(4 + len(data) for _, data in kept)
-    room = audio - 4 - used
-    if room == 0 or 4 <= room < (1 << 24) + 4:
-        if room:
-            kept.append((PADDING, bytes(room - 4)))
-        with open(path, "r+b") as f:
-            f.seek(4)
-            f.write(_blocks(kept))
-        return
-    kept.append((PADDING, bytes(NEW_PADDING)))
+    audio = _open(path)
+    if audio is None:
+        raise ValueError("not an audio file with tags")
     temp = path.with_name(f".{path.name}.ytcrate-tmp")
     try:
-        with open(path, "rb") as source, open(temp, "wb") as target:
-            target.write(b"fLaC" + _blocks(kept))
-            source.seek(audio)
-            shutil.copyfileobj(source, target, 1 << 20)
-            target.flush()
-            os.fsync(target.fileno())
+        shutil.copyfile(path, temp)
+        copy = type(audio)(temp)
+        if copy.tags is None:
+            copy.add_tags()
+        for key, value in tags.items():
+            _put(copy.tags, key.lower(), value)
+        if isinstance(copy.tags, ID3):  # keep ID3v2.3 where it was, older players need it
+            copy.save(v2_version=3 if copy.tags.version[:2] == (2, 3) else 4)
+        else:
+            copy.save()
+        with open(temp, "rb") as f:
+            os.fsync(f.fileno())
         shutil.copymode(path, temp)
         os.replace(temp, path)
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise
+    except Exception as e:
+        temp.unlink(missing_ok=True)
+        raise ValueError(str(e) or type(e).__name__) from e
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
 
 
-def _blocks(blocks) -> bytes:
-    out = bytearray()
-    for number, (kind, data) in enumerate(blocks):
-        last = 0x80 if number == len(blocks) - 1 else 0
-        out += bytes([kind | last]) + len(data).to_bytes(3, "big") + data
-    return bytes(out)
-
-
-def _build_comments(old: bytes | None, tags: dict[str, str]) -> bytes:
-    """A VORBIS_COMMENT block: the old one with the given keys replaced (keys: any case)."""
-    vendor, entries = b"ytcrate", []
-    if old is not None:
-        try:
-            size = struct.unpack_from("<I", old, 0)[0]
-            vendor = old[4 : 4 + size]
-            pos = 4 + size
-            count = struct.unpack_from("<I", old, pos)[0]
-            pos += 4
-            for _ in range(count):
-                size = struct.unpack_from("<I", old, pos)[0]
-                entry = old[pos + 4 : pos + 4 + size]
-                if len(entry) < size:
-                    raise ValueError("broken tags")
-                entries.append(entry)
-                pos += 4 + size
-        except struct.error as e:
-            raise ValueError("broken tags") from e
-    replaced = {key.upper() for key in tags}
-    entries = [e for e in entries if e.partition(b"=")[0].decode("ascii", "replace").upper() not in replaced]
-    entries += [f"{key}={value}".encode() for key, value in tags.items() if value]
-    return b"".join(
-        [struct.pack("<I", len(vendor)), vendor, struct.pack("<I", len(entries))]
-        + [struct.pack("<I", len(e)) + e for e in entries]
-    )
+def _put(tags, key: str, value: str):
+    if isinstance(tags, ID3):
+        if key in ID3_KEYS:
+            tags.delall(ID3_KEYS[key])
+            if value:
+                tags.add(getattr(mutagen.id3, ID3_KEYS[key])(encoding=3, text=[value]))
+            return
+        for name, frame in list(tags.items()):
+            if frame.FrameID == "TXXX" and frame.desc.lower() == key:
+                del tags[name]
+        if value:
+            tags.add(TXXX(encoding=3, desc=key, text=[value]))
+    elif isinstance(tags, MP4Tags):
+        atom = MP4_KEYS.get(key)
+        for name in list(tags.keys()):
+            if name == atom or (name.startswith(FREEFORM) and name[len(FREEFORM):].lower() == key):
+                del tags[name]
+        if value:
+            if atom:
+                tags[atom] = [value]
+            else:
+                tags[FREEFORM + key] = [MP4FreeForm(value.encode())]
+    elif value:
+        tags[key] = [value]  # Vorbis comments: replaces the key in any case
+    elif key in tags:
+        del tags[key]
 
 
 def video_id(path, tags: dict[str, str] | None = None) -> str | None:
-    """The YouTube id yt-dlp stored in the file (--embed-metadata writes it to "purl")."""
-    match = ID_IN_URL.search((flac_tags(path) if tags is None else tags).get("purl", ""))
+    """The YouTube id yt-dlp stored in the file: --embed-metadata writes the link into
+    "purl" (FLAC, Opus, MP3, AIFF) and into the comment (M4A has no "purl")."""
+    tags = read_tags(path) if tags is None else tags
+    if match := ID_IN_URL.search(tags.get("purl", "")):
+        return match[1]
+    match = LINK_ONLY.fullmatch(tags.get("comment", "").strip())
     return match[1] if match else None
 
 
@@ -191,9 +206,9 @@ class Library:
         files, genres = {}, {}
         for folder, _, names in os.walk(self.music):
             for name in sorted(names):
-                if name.lower().endswith(".flac"):
+                if is_audio(name) and not name.startswith("."):
                     path = os.path.join(folder, name)
-                    tags = flac_tags(path)
+                    tags = read_tags(path)
                     if vid := video_id(path, tags):
                         files.setdefault(vid, path)
                         genres[path] = tags.get("genre", "")
@@ -218,7 +233,7 @@ class Library:
     def genre(self, path: str) -> str:
         """The file's real genre ("" for none or a YouTube category); read on first ask."""
         if path not in self.genres:
-            self.genres[path] = flac_tags(path).get("genre", "")
+            self.genres[path] = read_tags(path).get("genre", "")
         return real_genre(self.genres[path])
 
     def set_genre(self, path: str, genre: str):

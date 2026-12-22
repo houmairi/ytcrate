@@ -3,12 +3,14 @@
 
 Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A channel's
 playlists page (…/@handle/playlists) lists 2 playlists "<handle> 1", "<handle> 2".
-With $FAKE_LOG set, each call appends its arguments to that file as a JSON line."""
+Downloads are real files (tests/audio.py) of the format asked for. With $FAKE_LOG set, each call appends its arguments to that file as a JSON line."""
 import hashlib
 import json
 import os
 import sys
 from pathlib import Path
+
+import audio
 
 args = sys.argv[1:]
 urls = args[args.index("--") + 1 :]
@@ -76,13 +78,9 @@ if errors:
     sys.exit(errors[0])
 folder = Path(home, os.path.dirname(args[args.index("-o") + 1]))
 folder.mkdir(parents=True, exist_ok=True)
-file = folder / (args[-1][-11:] + ".flac")
-# Like yt-dlp's files: STREAMINFO, tags with YouTube's category as GENRE, padding, audio
-tag = b"GENRE=Music"
-comment = (4).to_bytes(4, "little") + b"fake" + (1).to_bytes(4, "little") + len(tag).to_bytes(4, "little") + tag
-file.write_bytes(
-    b"fLaC" + b"\x00" + (34).to_bytes(3, "big") + bytes(34) + b"\x04" + len(comment).to_bytes(3, "big")
-    + comment + b"\x81" + (100).to_bytes(3, "big") + bytes(100) + b"audio"
-)
+kind = args[args.index("--audio-format") + 1] if "--audio-format" in args else args[args.index("--recode-video") + 1]
+file = folder / f"{args[-1][-11:]}.{kind}"
+# A real file of the asked format with YouTube's category as GENRE (and no link: the app writes it)
+audio.make(file, {"genre": "Music"})
 print("ytcrate-progress  50.0%")
 print(f"ytcrate-file {file}")

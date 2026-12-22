@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import yt
-from .library import flac_tags, video_id
+from .library import read_tags, video_id
 
 FOLDER = "Playlists"  # in the music folder
 SUFFIX = ".m3u"
@@ -107,11 +107,11 @@ def load(file: Path) -> Crate:
         elif line and not line.startswith("#"):
             path = os.path.normpath(folder / Path(line).expanduser())
             if pending is None:  # written by another tool: a YouTube file we know?
-                vid = video_id(path)
+                tags = read_tags(path)
+                vid = video_id(path, tags)
                 if vid is None:
                     crate.foreign += [extinf, line] if extinf else [line]
                 else:
-                    tags = flac_tags(path)
                     title = tags.get("title") or extinf.partition(",")[2] or Path(path).stem
                     pending = yt.Track(vid, title, tags.get("artist", ""))
             if pending is not None:
