@@ -20,7 +20,10 @@ and any DJ software as the player (Mixxx first, then Rekordbox and others).
 | 12 | [Crates in Rekordbox (rekordbox XML)](12-rekordbox.md) | 11 |
 | 13 | [One app for Windows, macOS and Linux](13-app-for-windows-macos-linux.md) | 9 |
 | 14 | [The app updates itself from main](14-app-updates.md) | 13 |
-| 15 | [More DJ software: Serato, Traktor, Engine DJ, VirtualDJ (later)](15-more-dj-software.md) | 12 |
+| 15 | [More DJ software: Serato, Traktor, Engine DJ, VirtualDJ, djay (decided)](15-more-dj-software.md) | 12 |
+| 16 | [Crates in Serato DJ Pro (.crate files)](16-serato-crates.md) | 15 |
+| 17 | [Crates in Traktor Pro (playlist NML)](17-traktor-nml.md) | 15 |
 
-1-6 and 8-13 are done (13: the app files are built as workflow artifacts).
-Next: 14 (publish them as releases, updates); 15 and 7 later.
+1-6 and 8-15 are done (15 is a decision: Serato and Traktor get their own
+issues, Engine DJ, VirtualDJ and djay use the rekordbox XML and the M3U files).
+Next: 16 and 17; 7 later.
