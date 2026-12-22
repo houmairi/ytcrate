@@ -164,4 +164,4 @@ never touches the program's own crates (as for Mixxx).
   [External Apps (5.4)](https://www.digitaldjtips.com/djay-pro-ddj-flx10-support/),
   [Windows manual: playlists](https://help.algoriddim.com/user-manual/djay-pro-windows/music-library/playlists)
 
-**Done:** decided per program; follow-ups 16 (Serato) and 17 (Traktor).
+**Done:** decided per program; follow-ups 16 (Serato, #35) and 17 (Traktor, #36).
