@@ -1,7 +1,7 @@
 """Updates of the downloadable app (system.frozen()): a new GitHub release, not git (update.py).
 
 Every push to main that passes the tests and builds on all three systems becomes a release
-(.github/workflows/build.yml): version YYYY.MM.DD.N, the three app files and SHA256SUMS.
+(.github/workflows/build.yml): version YYYY.MM.DD.N, the app files and SHA256SUMS.
 `ytcrate --update DATA [--skip VERSION]` (the window runs it in the background) looks at
 the latest release; if it is newer it downloads the file for this system, checks its SHA-256,
 starts it once with --self-test and only then installs it:

@@ -84,7 +84,7 @@ def test_download_missing_and_drag(window):
     assert not window.missing.isEnabled()
     items = [window.table.item(row, 1) for row in (0, 8)]
     urls = window.table.mimeData(items).urls()
-    assert [u.toLocalFile() for u in urls] == [str(window.music / "p" / "00000000001.m4a")]
+    assert [Path(u.toLocalFile()) for u in urls] == [window.music / "p" / "00000000001.m4a"]
 
 
 def test_random_403_is_retried(window):
@@ -438,7 +438,7 @@ def test_similar_tracks_from_a_track(window):
     window.wait()
     path = window.music / "YouTube" / f"{ids[0]}.m4a"
     assert window.table.item(0, 0).text() == "✓ ready"
-    assert window.table.mimeData([window.table.item(0, 1)]).urls()[0].toLocalFile() == str(path)
+    assert Path(window.table.mimeData([window.table.item(0, 1)]).urls()[0].toLocalFile()) == path
     assert window.library.archived == set()
     assert window.index.get(ids[0])["source"] == yt.radio_url(seed.id)
 
@@ -1026,7 +1026,7 @@ def test_similar_tracks_from_a_file_of_any_format(window, kind):
     file = make(window.music / "Set" / f"Love.{kind}", {
         "title": "Love in the Sky", "comment": "https://www.youtube.com/watch?v=VXGynIEVjfo",
         "purl": "https://www.youtube.com/watch?v=VXGynIEVjfo"})
-    window.search.setText(f"file://{file}")
+    window.search.setText(file.as_uri())
     window.run_search()
     assert window.heading.text() == "Similar to: Love in the Sky …"
     window.wait(lambda: window.tracks)

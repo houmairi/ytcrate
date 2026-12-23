@@ -106,7 +106,7 @@ def test_write_crates_reads_tags_then_what_ytcrate_knows(tmp_path):
     assert plain_track["TotalTime"] == "200"  # the file's 0.2 s round to 0: the crate's length
     assert (tagged_track["Artist"], tagged_track["Genre"]) == ("Band", "Techno")
     assert (tagged_track["AverageBpm"], tagged_track["Tonality"]) == ("126.00", "Am")
-    assert tagged_track["Location"] == location(str(tagged), windows=False)
+    assert tagged_track["Location"] == location(str(tagged))  # this system's paths
     assert "M%C3%BCsic%20folder/YouTube/tagged%20one.mp3" in tagged_track["Location"]
     assert not write_crates(file, [box], files.get, bpm_key)  # nothing changed
 

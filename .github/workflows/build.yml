@@ -1,4 +1,6 @@
-# Tests on Linux, Windows and macOS; once they pass, the downloadable app for each system.
+# Tests on Linux and Windows; once they pass, the downloadable app for each system.
+# macOS is left out for now: GitHub found no macOS runner for it, again and again (2026-12-22).
+# To bring it back: macos-latest in both matrices and ytcrate-macos.dmg in the release job.
 # A push to main whose builds all pass becomes a GitHub release (version YYYY.MM.DD.N, the three
 # files and SHA256SUMS); installed apps update themselves from it (ytcrate/release.py).
 name: Tests and app builds
@@ -40,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -73,8 +75,6 @@ jobs:
             file: ytcrate-linux.AppImage
           - os: windows-latest
             file: ytcrate-windows.zip
-          - os: macos-latest  # Apple silicon
-            file: ytcrate-macos.dmg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -168,13 +168,13 @@ jobs:
           CHANGE: ${{ github.event.head_commit.message }}
         run: |
           cd release
-          sha256sum ytcrate-linux.AppImage ytcrate-windows.zip ytcrate-macos.dmg | tee SHA256SUMS
+          sha256sum ytcrate-linux.AppImage ytcrate-windows.zip | tee SHA256SUMS
           { sed '/^<!--/d' ../packaging/release-notes.md; printf '\n**Changes:** %s\n' "$(printf '%s' "$CHANGE" | head -n 1)"; } > ../notes.md
       # A draft first: apps only see the release once all of its files are there
       - run: >
           gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "ytcrate $VERSION"
           --notes-file notes.md release/ytcrate-linux.AppImage release/ytcrate-windows.zip
-          release/ytcrate-macos.dmg release/SHA256SUMS
+          release/SHA256SUMS
       - run: gh release edit "$VERSION" --draft=false --latest
       # A draft left behind would hold its number: the version job cannot see drafts
       - name: Remove the draft if publishing failed

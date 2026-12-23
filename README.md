@@ -8,27 +8,23 @@ for what you may download.
 
 ## Download
 
-One file for Windows, macOS and Linux, with everything inside (Python, Qt,
+One file for Windows and Linux, with everything inside (Python, Qt,
 ffmpeg); no installation of anything else. yt-dlp is not inside: at the first
 start ytcrate offers to download it (see below). yt-dlp also needs
 [Deno](https://deno.com) or [Node.js](https://nodejs.org) for YouTube; ytcrate
-says so when neither is installed.
+says so when neither is installed. There is no macOS file for now (GitHub had no
+macOS build machine for it); on a Mac, start ytcrate from the git checkout (below).
 
 The files come from the [releases](https://github.com/houmairi/ytcrate/releases)
 (the newest is at the top; each lists the SHA-256 of its files in `SHA256SUMS`).
 
-**ytcrate is not signed** (signing costs money every year), so Windows and macOS
-warn before the first start. This is what to do once:
+**ytcrate is not signed** (signing costs money every year), so Windows warns
+before the first start. This is what to do once:
 
 - **Windows 10/11**: `ytcrate-windows.zip` → right-click → "Extract all", then
   start `ytcrate.exe` in the extracted folder (keep the folder together).
   SmartScreen says "Windows protected your PC" (unknown publisher): click
   **More info** → **Run anyway**.
-- **macOS 12 or newer, Apple silicon (M1 or newer)**: open `ytcrate-macos.dmg`
-  and drag ytcrate to Applications, then start it. macOS says it "cannot be
-  opened" / "Apple could not verify" it: click **Done** (not "Move to Trash"),
-  open **System Settings → Privacy & Security**, scroll down to "ytcrate was
-  blocked" and click **Open Anyway**, then **Open** (with your password).
 - **Linux (x86-64, glibc 2.39 or newer: Ubuntu 24.04, Fedora 40, Debian 13 …)**:
   make it executable and start it:
 
@@ -222,9 +218,9 @@ The app files are built by PyInstaller (`packaging/`, see
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
   8 times. From 5 waiting tracks on there is a pause between downloads.
 - **Updates of the downloaded app:** every push to `main` that passes the tests
-  and builds on Windows, macOS and Linux becomes a
+  and builds on Windows and Linux becomes a
   [release](https://github.com/houmairi/ytcrate/releases) (version
-  `YYYY.MM.DD.N`, e.g. `2026.12.22.1`, with the three files and `SHA256SUMS`).
+  `YYYY.MM.DD.N`, e.g. `2026.12.22.1`, with the app files and `SHA256SUMS`).
   At start and every 6 hours the app asks GitHub for the latest release (no
   login). If it is newer, it downloads the file for its system, checks its
   SHA-256 and starts it once with `--self-test`; only if that works is it
