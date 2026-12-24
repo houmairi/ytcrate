@@ -329,3 +329,7 @@ This is not legal advice.
 ytcrate is free software under the GNU General Public License, version 3 or (at
 your option) any later version: see [LICENSE](LICENSE). `ytcrate/analyse.py` is
 a port of GPL v2-or-later code from Mixxx and qm-dsp.
+
+The typeface [Jost](https://github.com/indestructible-type/Jost) in
+`ytcrate/assets/fonts` is under the SIL Open Font License 1.1 (its `OFL.txt` is
+next to the font files).

@@ -8,6 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+FONTS = ROOT / "ytcrate" / "assets" / "fonts"
 # Python packages inside the app: distribution name -> (what it is, licence, source)
 PACKAGES = {
     "PySide6_Essentials": ("Qt for Python and Qt 6", "LGPL-3.0 (see LGPL-3.0.txt and ytcrate's LICENSE for the GPL it builds on)",
@@ -74,6 +75,9 @@ def collect(target: Path, ffmpeg_licence: Path | None) -> Path:
         if name in ("PySide6_Essentials", "shiboken6"):
             shutil.copyfile(HERE / "LGPL-3.0.txt", folder / "LGPL-3.0.txt")
         lines.append(f"{what} {dist.version}: {licence}. Source: {source}")
+    shutil.copytree(FONTS, target / "Jost", ignore=shutil.ignore_patterns("*.ttf"))
+    lines.append("Jost typeface (ytcrate/assets/fonts): SIL Open Font License 1.1, see Jost/OFL.txt."
+                 " Source: https://github.com/indestructible-type/Jost")
     if ffmpeg_licence is not None and ffmpeg_licence.is_dir():
         shutil.copytree(ffmpeg_licence, target / "FFmpeg")
         lines.append("FFmpeg (ffmpeg, ffprobe): GPL-3.0-or-later, see FFmpeg/README.txt. Source: https://ffmpeg.org")
