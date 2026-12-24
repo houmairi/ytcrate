@@ -1145,6 +1145,9 @@ class Window(QMainWindow):
 
     def setup_ytdlp(self, missing: bool = True) -> bool:
         """The yt-dlp setup dialog; True if yt-dlp was installed."""
+        if self.first_page is not None and self.first_page.ytdlp.process is not None:
+            self.statusBar().showMessage("yt-dlp is being set up, from the first start")
+            return False
         dialog = YtdlpDialog(self, yt.own_folder or ytdlp_folder(), missing)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             if yt.ytdlp_info() is None:
