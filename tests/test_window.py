@@ -37,7 +37,8 @@ def test_tabs_by_mouse_and_keyboard(window):
     window.activateWindow()
     settle()
     assert window.place == "crates" and window.tab_buttons["crates"].isChecked()
-    assert heading(window) == "Crates | No crates yet: New crate, or drag tracks onto it from any list"
+    assert heading(window) == "Crates | No crates yet"
+    assert window.stack.currentWidget() is window.empty_crate and window.empty_crate.mode == "first"
     assert window.shelf_box.isVisibleTo(window) and shelf_names(window) == ["New crate"]
 
     window.tab_buttons["genres"].click()

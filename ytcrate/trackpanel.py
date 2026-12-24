@@ -79,6 +79,7 @@ class Record(QWidget):
     def __init__(self):
         super().__init__()
         self.texts: tuple[str, str, str] | None = None  # code, BPM, length
+        self.label_colour = theme.CREAM  # of a blank label (white: an empty crate's record)
         self.setAccessibleName("Record")
         self.set_side(RECORD)
         self.show_blank()
@@ -118,7 +119,7 @@ class Record(QWidget):
             for turn in (0, 180):
                 painter.drawPie(disc, (start + turn) * 16, span * 16)
         label = QRectF(100 - LABEL, 100 - LABEL, 2 * LABEL, 2 * LABEL)
-        painter.setBrush(QColor(theme.CREAM))
+        painter.setBrush(QColor(self.label_colour))
         painter.drawEllipse(label)
         if self.texts is not None:
             painter.setBrush(QColor(theme.HONEY))

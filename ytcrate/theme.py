@@ -57,6 +57,7 @@ HEADER_HEIGHT = 32  # table header
 FOCUS = 2  # the ring around what has the keyboard focus
 TITLE_SIZE, COMPACT_TITLE_SIZE = 60, 30  # the name in a title block, normal and one line
 TRACK_NAME_SIZE = 26  # the selected track's title in the track panel
+EMPTY_HEADING_SIZE = 36  # "Drop tracks here" in an empty crate
 
 # Text on ground: every pair is checked for a contrast of at least 4.5:1 (tests/test_theme.py)
 TEXT_PAIRS = [
@@ -168,6 +169,7 @@ QLineEdit {{
 }}
 QLineEdit:focus {{ border: {FOCUS}px solid {HONEY}; padding: 0 12px; }}
 QLineEdit:disabled {{ color: {DISABLED}; border-color: {LINE}; }}
+QLineEdit[shown="true"] {{ border: {FOCUS}px solid {HONEY}; padding: 0 12px; }}
 
 QAbstractItemView {{
     background: {PANEL}; alternate-background-color: {ALTERNATE}; border: 1px solid {LINE};
@@ -248,6 +250,10 @@ QFrame#panel {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}
 QStatusBar#foot {{ background: transparent; border: 0; padding: 0 14px 4px; }}
 QFrame#titleBlock {{ border-top-left-radius: {PANEL_RADIUS}px; border-top-right-radius: {PANEL_RADIUS}px; }}
 QFrame#trackPanel {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}
+QLabel#emptyHeading {{ font-size: {EMPTY_HEADING_SIZE}px; font-weight: 500; }}
+QLabel#emptyText {{ color: {MUTED}; font-size: 16px; }}
+QLabel#listNote {{ color: {MUTED}; font-size: 16px; }}
+QLabel#listNote[error="true"] {{ color: {ERROR}; }}
 QLabel#trackName {{ font-size: {TRACK_NAME_SIZE}px; font-weight: 500; }}
 QLabel#trackLine, QLabel#trackWhy {{ color: {MUTED}; }}
 QLabel#mixesHeading {{ font-size: 16px; font-weight: 700; padding-top: 6px; }}

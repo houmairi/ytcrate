@@ -514,8 +514,12 @@ def test_similar_tracks_from_a_file_in_the_music_folder(window):
 
 def test_similar_tracks_failure_and_replacement(window):
     window.open_radio(yt.Track("brokenRadio", "Gone"))
-    window.wait(lambda: "unviewable" in window.title.line.text())
-    assert window.tracks == []
+    window.wait(lambda: "unviewable" in window.table.note.label.text())
+    assert window.tracks == [] and heading(window) == "Similar to Gone | Could not load the tracks"
+    assert window.table.note.error and window.table.note.again.isVisibleTo(window.table.note)
+    window.table.note.again.click()  # Try again: the same radio once more
+    assert heading(window) == "Similar to Gone | Loading …" and not window.table.note.error
+    window.wait(lambda: window.table.note.error)
     # a new list while the radio is still loading: only the new one fills the table
     window.open_radio(yt.Track("VXGynIEVjfo", "Love"))
     window.show_tracks(tracks(2))
@@ -936,7 +940,8 @@ def test_status_words_and_signs_tell_every_state_apart(window):
     window.show_tracks(rows)
     table = window.table
     headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
-    assert headers == ["", "Title", "Channel", "Length", "BPM", "Key", "Genre", "Status"]
+    assert headers == ["", "Title", "Channel", "Length", "BPM", "Key", "Genre", "Status", ""]
+    assert [c for c in range(table.columnCount()) if table.isColumnHidden(c)] == [tracklist.ADD]  # a search's
     assert table.rowHeight(0) == 37 and not table.alternatingRowColors()
     status = [window.table.item(r, app_module.STATUS) for r in range(7)]
     assert [i.text() for i in status] == ["Download", "62 %", "Waiting", "Retry", "Converting", "Waiting", "Unavailable"]
