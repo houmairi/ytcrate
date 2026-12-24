@@ -7,7 +7,8 @@ from pathlib import Path
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from test_analyse import save, song
@@ -15,7 +16,7 @@ from test_index import make_mixxx
 from audio import make
 from test_library import flac
 from ytcrate import app as app_module
-from ytcrate import yt
+from ytcrate import tracklist, yt
 
 DENIED = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
 
@@ -79,8 +80,8 @@ def test_download_missing_and_drag(window):
     assert len(window.queue) + len(window.running) == 8
     window.wait()
     assert len(list(window.music.glob("p/*.m4a"))) == 8
-    assert window.table.item(0, 0).text() == "✓ ready"
-    assert window.table.item(8, 0).text() == "unavailable"
+    assert window.table.item(0, app_module.STATUS).text() == "Ready"
+    assert window.table.item(8, app_module.STATUS).text() == "Unavailable"
     assert not window.missing.isEnabled()
     items = [window.table.item(row, 1) for row in (0, 8)]
     urls = window.table.mimeData(items).urls()
@@ -99,7 +100,7 @@ def test_gives_up_after_too_many_403(window):
     window.show_tracks(tracks(1))
     window.activate(0)
     window.wait()
-    assert window.table.item(0, 0).text() == "✗ failed"
+    assert window.table.item(0, app_module.STATUS).text() == "Retry"
 
 
 def test_other_errors_are_shown_and_can_be_retried_by_hand(window):
@@ -107,11 +108,11 @@ def test_other_errors_are_shown_and_can_be_retried_by_hand(window):
     (window.music / "errors.txt").write_text("ERROR: Video unavailable")
     window.activate(0)
     window.wait()
-    assert window.table.item(0, 0).text() == "✗ failed"
-    assert window.table.item(0, 0).toolTip() == "Video unavailable"
+    assert window.table.item(0, app_module.STATUS).text() == "Retry"
+    assert window.table.item(0, app_module.STATUS).toolTip() == "Video unavailable"
     window.activate(0)
     window.wait()
-    assert window.table.item(0, 0).text() == "✓ ready"
+    assert window.table.item(0, app_module.STATUS).text() == "Ready"
 
 
 def test_search_tracks_have_no_bulk_button_and_stay_out_of_the_archive(window):
@@ -127,7 +128,7 @@ def test_missing_yt_dlp_is_reported(window, monkeypatch):
     window.show_tracks(tracks(1))
     window.activate(0)
     window.wait()
-    assert window.table.item(0, 0).text() == "✗ failed"
+    assert window.table.item(0, app_module.STATUS).text() == "Retry"
 
 
 def test_genre_playlists_download_to_followed_without_archive(window):
@@ -149,7 +150,7 @@ def test_genre_playlists_download_to_followed_without_archive(window):
     window.wait()
     assert len(list(window.music.glob("Followed/Mix 0/*.m4a"))) == 3
     assert window.library.archived == set()
-    assert window.table.item(0, 0).text() == "✓ ready"
+    assert window.table.item(0, app_module.STATUS).text() == "Ready"
 
     window.back_to_genre()
     assert window.stack.currentWidget() is window.results and not window.back.isVisibleTo(window)
@@ -195,7 +196,7 @@ def test_follow_survives_restart_and_unfollow_keeps_files(window, tmp_path):
         again.wait(lambda: again.tracks)
         assert again.heading.text() == "Mix 0" and not again.back.isVisibleTo(again)
         assert again.follow_button.text() == "✓ Following"
-        assert again.table.item(1, 0).text() == "✓ ready"
+        assert again.table.item(1, app_module.STATUS).text() == "Ready"
         # 1: the fake writes no link, the app did after the download
         assert again.missing.text() == "Download missing (1)"
         again.download_missing()
@@ -365,12 +366,12 @@ def test_track_index_and_bpm_key_from_mixxx(window, tmp_path):
     make_mixxx(mixxx, [(path, 123.97, "Am"), ("/elsewhere.flac", 90.0, "C")])
     window.reload()
     assert window.table.item(0, app_module.BPM).text() == "124"
-    assert window.table.item(0, app_module.KEY).text() == "8A Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A" and window.table.item(0, app_module.KEY).toolTip() == "Am"
     assert window.index.get("00000000001")["key"] == "Am"
     # Mixxx forgot the track: the index still knows
     mixxx.unlink()
     window.reload()
-    assert window.table.item(0, app_module.KEY).text() == "8A Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A" and window.table.item(0, app_module.KEY).toolTip() == "Am"
 
 
 def test_find_bpm_and_key_before_download(window, tmp_path, monkeypatch):
@@ -389,7 +390,7 @@ def test_find_bpm_and_key_before_download(window, tmp_path, monkeypatch):
     assert window.table.item(1, app_module.BPM).text() == "…"
     window.wait(lambda: not window.to_analyse)
     assert [window.table.item(r, app_module.BPM).text() for r in range(3)] == ["124", "124", ""]
-    assert window.table.item(0, app_module.KEY).text() == "8A Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A" and window.table.item(0, app_module.KEY).toolTip() == "Am"
     assert not window.library.files and not list(window.music.rglob("*.wav"))  # nothing is kept
     assert not any("BPM" in a.text() for a in window.track_menu([0, 1, 2]).actions())
 
@@ -410,7 +411,7 @@ def test_bpm_and_key_not_found(window, tmp_path, monkeypatch):
     window.analyse(window.tracks)
     window.wait(lambda: not window.to_analyse)
     assert "Video unavailable" in window.statusBar().currentMessage()
-    assert window.table.item(0, app_module.BPM).text() == ""
+    assert window.table.item(0, app_module.BPM).text() == "Find"  # can be tried again
     assert window.without_bpm(window.tracks)  # can be tried again
 
 
@@ -437,7 +438,7 @@ def test_similar_tracks_from_a_track(window):
     window.activate(0)
     window.wait()
     path = window.music / "YouTube" / f"{ids[0]}.m4a"
-    assert window.table.item(0, 0).text() == "✓ ready"
+    assert window.table.item(0, app_module.STATUS).text() == "Ready"
     assert Path(window.table.mimeData([window.table.item(0, 1)]).urls()[0].toLocalFile()) == path
     assert window.library.archived == set()
     assert window.index.get(ids[0])["source"] == yt.radio_url(seed.id)
@@ -543,7 +544,7 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
     assert window.heading.text() == "Crate: Friday： late (6 tracks)"
     assert window.crate_list.currentItem().text() == friday.name
     assert crate_titles(window) == ["Track 1", "Track 2", "Found 1", "Found 3", radio[0].title, radio[1].title]
-    assert window.table.item(0, 0).text() == "✓ ready"
+    assert window.table.item(0, app_module.STATUS).text() == "Ready"
     assert window.missing.text() == "Download missing (5)"
     window.table.selectRow(4)
     window.move_selected(-1)
@@ -564,11 +565,11 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
         assert [again.crate_list.item(r).text() for r in range(2)] == ["Friday： late", "Spare"]
         again.open_crate(again.crate_list.item(0))
         assert [t.title for t in again.tracks] == [radio[0].title, "Found 1", "Found 3", radio[1].title, "Track 1"]
-        assert again.table.item(4, 0).text() == "✓ ready"  # the file the M3U names
+        assert again.table.item(4, app_module.STATUS).text() == "Ready"  # the file the M3U names
         assert again.missing.text() == "Download missing (4)"
         again.download_missing()
         again.wait()
-        assert [again.table.item(r, 0).text() for r in range(5)] == ["✓ ready"] * 5
+        assert [again.table.item(r, app_module.STATUS).text() for r in range(5)] == ["Ready"] * 5
         assert not again.missing.isEnabled()
         # each into the folder of its source: the own track keeps its playlist (and archive)
         assert yt.uses_archive(again.tracks[4]) and not yt.uses_archive(again.tracks[1])
@@ -837,6 +838,120 @@ def test_set_genre_in_the_context_menu_only_for_files(window):
     assert not any("genre" in a for a in texts[2])
 
 
+def press(window, row, column, move=0, double=False) -> int:
+    """A left click on a cell's button (Download, Retry, Find), or its middle; the mouse moves
+    `move` px down while held. How many drags it started."""
+    table = window.table
+    index = table.model().index(row, column)
+    rect = table.delegate.button_rect(table.visualRect(index), index) or table.visualRect(index)
+    point = QPointF(rect.center())
+    drags = []
+    table.startDrag = lambda actions: drags.append(actions)
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    viewport = table.viewport()
+
+    def send(kind, at, button, buttons):
+        event = QMouseEvent(kind, at, viewport.mapToGlobal(at), button, buttons, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(viewport, event)
+
+    send(QEvent.Type.MouseButtonPress, point, left, left)
+    for step in range(1, move + 1, 5):
+        send(QEvent.Type.MouseMove, point + QPointF(0, step), none, left)
+    end = point + QPointF(0, move)
+    send(QEvent.Type.MouseButtonRelease, end, left, none)
+    if double:
+        send(QEvent.Type.MouseButtonDblClick, end, left, left)
+        send(QEvent.Type.MouseButtonRelease, end, left, none)
+    del table.startDrag
+    return len(drags)
+
+
+def test_status_words_and_signs_tell_every_state_apart(window):
+    rows = [*tracks(6), yt.Track("a" * 11, "[Private video]", playlist="p", index=7)]
+    window.state.update({
+        rows[1].id: ("62 %", ""), rows[2].id: ("waiting", ""), rows[3].id: ("failed", "Video unavailable"),
+        rows[4].id: ("converting", ""), rows[5].id: ("retry 2", "YouTube refused the download (403)"),
+    })
+    window.show_tracks(rows)
+    table = window.table
+    headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert headers == ["", "Title", "Channel", "Length", "BPM", "Key", "Genre", "Status"]
+    assert table.rowHeight(0) == 37 and not table.alternatingRowColors()
+    status = [window.table.item(r, app_module.STATUS) for r in range(7)]
+    assert [i.text() for i in status] == ["Download", "62 %", "Waiting", "Retry", "Converting", "Waiting", "Unavailable"]
+    assert [i.data(tracklist.KIND) for i in status] == [
+        tracklist.DOWNLOAD, tracklist.PROGRESS_KIND, tracklist.WAITING, tracklist.FAILED, tracklist.PROGRESS_KIND,
+        tracklist.WAITING, tracklist.UNAVAILABLE,
+    ]
+    assert status[1].data(tracklist.PROGRESS) == 62 and status[4].data(tracklist.PROGRESS) == 100
+    assert status[3].toolTip() == "Video unavailable"  # the reason
+    assert "403" in status[5].toolTip()
+    assert [window.table.item(r, app_module.NUMBER).text() for r in range(7)] == [str(n) for n in range(1, 8)]
+    # Without colour: no two kinds share a word
+    words = {tracklist.READY: "Ready", tracklist.WAITING: "Waiting", tracklist.DOWNLOAD: "Download",
+             tracklist.FAILED: "Retry", tracklist.UNAVAILABLE: "Unavailable"}
+    assert len(set(words.values())) == len(words)
+
+
+def test_clicks_on_download_retry_and_find(window, tmp_path, monkeypatch):
+    window.resize(1200, 700)
+    rows = tracks(3)
+    window.show_tracks(rows)
+    window.show()
+    window.table.selectRow(2)
+    # A click on "Download" downloads, and neither selects nor drags
+    assert press(window, 0, app_module.STATUS) == 0
+    assert window.is_busy(rows[0]) and window.table.rows() == [2]
+    window.wait()
+    assert window.table.item(0, app_module.STATUS).text() == "Ready"
+    # Held and moved away: no drag, and nothing done
+    assert press(window, 1, app_module.STATUS, move=40) == 0
+    assert not window.is_busy(rows[1]) and window.table.rows() == [2]
+    # A double click downloads once, as a single one does
+    assert press(window, 1, app_module.STATUS, double=True) == 0
+    assert window.is_busy(rows[1])
+    window.wait()
+    assert len(calls(tmp_path)) == 2
+    # "Retry" after a failure downloads again
+    (window.music / "errors.txt").write_text("ERROR: Video unavailable")
+    window.download(rows[2:])
+    window.wait()
+    assert window.table.item(2, app_module.STATUS).text() == "Retry"
+    assert press(window, 2, app_module.STATUS) == 0
+    window.wait()
+    assert window.table.item(2, app_module.STATUS).text() == "Ready"
+    # "Find" analyses; "…" while it runs
+    audio = save(tmp_path / "audio.wav", song(124, [57, 60, 64, 69], seconds=20))
+    monkeypatch.setenv("FAKE_AUDIO", str(audio))
+    window.wait(lambda: not window.to_analyse)  # every download is analysed
+    window.show_tracks([yt.Track(c * 11, f"New {c}", playlist="q") for c in "bc"])
+    assert window.table.item(0, app_module.BPM).text() == "Find"
+    assert press(window, 0, app_module.BPM, move=40) == 0
+    assert not window.to_analyse
+    assert press(window, 0, app_module.BPM) == 0
+    assert window.table.item(0, app_module.BPM).text() == "…"
+    assert window.table.item(0, app_module.BPM).data(tracklist.KIND) == ""  # no button while it runs
+    window.wait(lambda: not window.to_analyse)
+    assert window.table.item(0, app_module.BPM).text() == "124"
+    # Elsewhere a press still selects and drags rows
+    assert press(window, 1, app_module.TITLE, move=40) == 1
+
+
+def test_key_chips_fill_for_the_selected_track_and_what_fits(window):
+    mix_list(window)  # 124 Am (seed), 126 C, 124 F#, 62 Em, -, 140 Am
+    assert window.table.filled == set()  # nothing selected
+    window.table.selectRow(0)
+    assert window.table.filled == {0, 1, 3}  # its own, and the ones that fit
+    window.table.selectRow(5)
+    assert window.table.filled == {5}  # 140 BPM: nothing else fits, its own still
+    window.table.selectRow(4)
+    assert window.table.filled == set()  # no key
+    # Several selected: the last one clicked counts
+    window.table.selectRow(2)
+    window.table.setCurrentCell(0, 0, QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+    assert window.table.rows() == [0, 2] and window.table.filled == {0, 1, 3}
+
+
 def shown(window):
     return [row for row in range(window.table.rowCount()) if not window.table.isRowHidden(row)]
 
@@ -853,7 +968,7 @@ def mix_list(window):
 
 def test_mixes_with_this_track(window, tmp_path, monkeypatch):
     rows = mix_list(window)
-    assert window.table.item(0, app_module.KEY).text() == "8A Am"
+    assert window.table.item(0, app_module.KEY).text() == "8A" and window.table.item(0, app_module.KEY).toolTip() == "Am"
     entry = next(a for a in window.track_menu([0]).actions() if a.text() == "Mixes with this track")
     assert entry.isEnabled()
     needs = next(a for a in window.track_menu([4]).actions() if a.text().startswith("Mixes with"))
@@ -998,7 +1113,7 @@ def test_file_format_setting_applies_to_new_downloads(window, tmp_path):
         window.wait()
         path = folder / f"{window.tracks[row].id}.{kind}"
         assert window.library.path(window.tracks[row].id) == str(path)
-        assert window.table.item(row, 0).text() == "✓ ready"
+        assert window.table.item(row, app_module.STATUS).text() == "Ready"
         assert read_tags(path)["genre"] == "Afro House" and video_id(path) == window.tracks[row].id
     args = calls(tmp_path)[-3:]
     assert args[0][args[0].index("--recode-video") + 1] == "aiff" and "--embed-thumbnail" not in args[0]
@@ -1163,7 +1278,7 @@ def test_old_ytdlp_is_updated_after_such_a_failure(window, tmp_path, monkeypatch
     (window.music / "errors.txt").write_text(OUTDATED)
     window.activate(0)
     window.wait()
-    assert window.table.item(0, 0).text() == "✗ failed"
+    assert window.table.item(0, app_module.STATUS).text() == "Retry"
     window.wait(lambda: window.ytdlp_update is None)
     assert yt.ytdlp_info().version == "2026.12.12"
     assert window.statusBar().currentMessage() == "yt-dlp updated to 2026.12.12: try the failed downloads again"
