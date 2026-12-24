@@ -19,8 +19,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy,
+    QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy,
     QStackedWidget, QStatusBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -31,6 +31,7 @@ from . import (
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
+from .firststart import NO_JS_RUNTIME, ChannelForm, FirstStart, YtdlpSetup
 from .emptycrate import EMPTY, FIRST, PICK, EmptyCrate
 from .shelf import Shelf
 from .sleeves import PLAYLIST, FlowLayout, Sleeves
@@ -76,9 +77,6 @@ LEGAL = (
     " tracks in public needs the usual licences (GEMA, AKM …)."
 )
 NO_YTDLP = "yt-dlp not found: Options → Set up yt-dlp…"
-NO_JS_RUNTIME = (
-    "yt-dlp needs Deno (deno.com) or Node.js (nodejs.org) for YouTube: install one of them"
-)
 NOTATION_TIP = (
     "How BPM-and-key writing spells the key: Am (as Mixxx and Rekordbox show it) or the"
     " Camelot code 8A. Files already written keep theirs until written again"
@@ -280,165 +278,48 @@ class TrackTable(QTableWidget):
 
 
 class ChannelDialog(QDialog):
-    """Asks for the own YouTube channel; first=True offers "Skip" (= no channel)."""
+    """Options → My YouTube channel…: the first start screen's channel part in a dialog."""
 
-    def __init__(self, parent, current: str = "", first: bool = False):
+    def __init__(self, parent, current: str = ""):
         super().__init__(parent)
         self.setWindowTitle("My YouTube channel")
         self.url: str | None = None  # the normalised answer once accepted ("" = none)
-        intro = (
-            "Your YouTube channel: its playlists show under \"My playlists\".\n"
-            "Type its @handle (e.g. @Roktoru) or paste a link to it."
-        )
-        if first:
-            intro += "\nSkip it to use ytcrate without one; Options changes it later."
-        else:
-            intro += "\nLeave it empty for none."
-        self.field = QLineEdit(yt.channel_name(current), placeholderText="@handle or channel link")
-        self.field.setClearButtonEnabled(True)
-        self.field.setMinimumWidth(360)
-        self.error = QLabel()
-        self.error.setStyleSheet(f"color: {RED.name()}")
-        self.error.hide()
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
-        self.buttons.accepted.connect(self.accept)
-        if first:
-            skip = self.buttons.addButton("Skip", QDialogButtonBox.ButtonRole.RejectRole)
-            skip.clicked.connect(self.skip)
-        else:
-            self.buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-            self.buttons.rejected.connect(self.reject)
+        self.form = ChannelForm(current)
+        self.form.setMinimumWidth(460)
+        self.field, self.error = self.form.field, self.form.error
+        self.form.saved.connect(self._saved)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        self.form.buttons.addWidget(cancel)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(intro))
-        layout.addWidget(self.field)
-        layout.addWidget(self.error)
-        layout.addWidget(self.buttons)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.addWidget(self.form)
 
     def accept(self):
-        url = yt.channel_url(self.field.text())
-        if url is None:
-            self.error.setText("Not a channel: type @handle or paste a youtube.com/@… link")
-            self.error.show()
-            return
-        self.url = url
-        super().accept()
+        self.form.save()
 
-    def skip(self):
-        self.url = ""
+    def _saved(self, url: str):
+        self.url = url
         super().accept()
 
 
 class YtdlpDialog(QDialog):
-    """Sets up yt-dlp: says what is downloaded from where, then fetches and checks it."""
-
-    releases = ytdlp_fetch.RELEASES  # tests point it at a local folder
+    """Options → Set up yt-dlp…: the first start screen's yt-dlp part in a dialog."""
 
     def __init__(self, parent, folder: Path, missing: bool = True):
         super().__init__(parent)
         self.setWindowTitle("Set up yt-dlp")
-        self.folder = Path(folder)
-        self.process: QProcess | None = None
-        self.path: str | None = None  # the installed yt-dlp once done
-        name = ytdlp_fetch.asset()
-        if missing:
-            intro = "ytcrate uses yt-dlp to download, and none was found on this computer."
-        else:
-            intro = "ytcrate uses yt-dlp to download."
-        if name:
-            intro += (
-                f"<p>Download <b>{escape(name)}</b>, the standalone yt-dlp for this system, from its"
-                f" official releases at <a href='{ytdlp_fetch.PROJECT}/releases'>github.com/yt-dlp/yt-dlp</a>"
-                f" (about 25-40 MB)? Its SHA-256 checksum is checked against the release's"
-                f" {ytdlp_fetch.SUMS}, then it goes to<br><code>{escape(str(self.folder))}</code>.</p>"
-                "<p>yt-dlp is a separate free program with its own licences, not part of ytcrate."
-                " A newer yt-dlp you install yourself is used instead.</p>"
-            )
-        else:
-            intro += "<p>yt-dlp has no standalone binary for this system.</p>"
-        intro += f"<p>{self.manual_hint()}</p>"
-        if yt.js_runtime() is None:
-            intro += f"<p>{escape(NO_JS_RUNTIME)}.</p>"
-        self.text = QLabel(intro)
-        self.text.setWordWrap(True)
-        self.text.setOpenExternalLinks(True)
-        self.text.setMinimumWidth(460)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 100)
-        self.bar.setTextVisible(False)
-        self.bar.hide()
-        self.error = QLabel()
-        self.error.setWordWrap(True)
-        self.error.setOpenExternalLinks(True)
-        self.error.setStyleSheet(f"color: {RED.name()}")
-        self.error.hide()
-        self.buttons = QDialogButtonBox()
-        self.download = self.buttons.addButton("Download", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.download.setEnabled(bool(name))
-        self.download.clicked.connect(self.start)
-        self.close_button = self.buttons.addButton("Not now", QDialogButtonBox.ButtonRole.RejectRole)
-        self.close_button.clicked.connect(self.reject)
+        self.setup = YtdlpSetup(folder, missing)
+        self.setup.setMinimumWidth(460)
+        self.setup.installed.connect(lambda _: self.accept())
+        self.setup.later.clicked.connect(self.reject)
+        self.setup.resized.connect(self.adjustSize)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.text)
-        layout.addWidget(self.bar)
-        layout.addWidget(self.error)
-        layout.addWidget(self.buttons)
-
-    @staticmethod
-    def manual_hint() -> str:
-        return (
-            f"You can also install it yourself (<a href='{ytdlp_fetch.INSTALL_HELP}'>how</a>,"
-            " e.g. with pip or your package manager) and start ytcrate again."
-        )
-
-    def start(self):
-        self.error.hide()
-        self.download.setEnabled(False)
-        self.bar.setValue(0)
-        self.bar.show()
-        process = self.process = QProcess(self)
-        process.setWorkingDirectory(str(update.ROOT))
-
-        def read():
-            while process.canReadLine():
-                line = bytes(process.readLine()).decode("utf-8", "replace").strip()
-                if line.startswith(ytdlp_fetch.PROGRESS):
-                    self.bar.setValue(int(line[len(ytdlp_fetch.PROGRESS):].rstrip("%") or 0))
-                elif line.startswith(ytdlp_fetch.DONE):
-                    self.path = line[len(ytdlp_fetch.DONE):]
-
-        def finished(*_):
-            read()
-            err = bytes(process.readAllStandardError()).decode("utf-8", "replace").strip()
-            self.process = None
-            process.deleteLater()
-            if self.path and process.exitCode() == 0:
-                yt.ytdlp_info(refresh=True)
-                self.accept()
-            else:
-                self.failed(err.splitlines()[-1] if err else "the download stopped")
-
-        process.readyReadStandardOutput.connect(read)
-        process.finished.connect(finished)
-        process.errorOccurred.connect(
-            lambda e: e == QProcess.ProcessError.FailedToStart and finished()
-        )
-        program, *args = system.helper("ytdlp_fetch", str(self.folder), self.releases)
-        process.start(program, args)
-
-    def failed(self, message: str):
-        self.bar.hide()
-        self.error.setText(
-            f"yt-dlp could not be set up: {escape(message)}<br>Try again later, or install it"
-            f" yourself (<a href='{ytdlp_fetch.INSTALL_HELP}'>how</a>)."
-        )
-        self.error.show()
-        self.download.setText("Try again")
-        self.download.setEnabled(True)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.addWidget(self.setup)
 
     def reject(self):
-        if self.process is not None:
-            _kill(self.process)
-            self.process = None
+        self.setup.cancel()
         super().reject()
 
 
@@ -501,7 +382,15 @@ class Window(QMainWindow):
 
     # ---- window ---------------------------------------------------------
 
+    def _shortcut(self, keys, slot) -> QShortcut:
+        """A window-wide shortcut; off while the first start screen shows."""
+        shortcut = QShortcut(QKeySequence(keys), self, slot)
+        self.shortcuts.append(shortcut)
+        return shortcut
+
     def _build(self):
+        self.shortcuts: list[QShortcut] = []
+        self.first_page: FirstStart | None = None  # the first start screen, once shown
         self.setWindowTitle("ytcrate")
         self.setMinimumSize(*MIN_SIZE)
         size = self.settings.value("window_size")
@@ -594,16 +483,16 @@ class Window(QMainWindow):
             button.setCheckable(True)
             button.setToolTip(f"{text} (Ctrl+{number})")
             button.clicked.connect(lambda _=False, p=place: self.show_tab(p))
-            QShortcut(QKeySequence(f"Ctrl+{number}"), self, lambda p=place: self.show_tab(p, focus=True))
+            self._shortcut(f"Ctrl+{number}", lambda p=place: self.show_tab(p, focus=True))
             self.tab_buttons[place] = button
             top.addWidget(button)
         top.addSpacing(10)
         top.addWidget(self.search, 1)
         top.addSpacing(10)
         top.addWidget(menu_button)
-        QShortcut(QKeySequence("Ctrl+L"), self, self._focus_search)
-        QShortcut(QKeySequence.StandardKey.Find, self, self._focus_search)
-        QShortcut(QKeySequence.StandardKey.New, self, lambda: self.new_crate(open_it=True))
+        self._shortcut("Ctrl+L", self._focus_search)
+        self._shortcut(QKeySequence.StandardKey.Find, self._focus_search)
+        self._shortcut(QKeySequence.StandardKey.New, lambda: self.new_crate(open_it=True))
 
         # ---- the crate shelf
         self.shelf = Shelf(dragged_tracks, self._dropped_on_crates, self.crate_menu)
@@ -717,7 +606,7 @@ class Window(QMainWindow):
         self.back = QPushButton("← Playlists")
         self.back.setToolTip("Back to the playlists (Alt+Left)")
         self.back.clicked.connect(self.back_to_list)
-        QShortcut(QKeySequence(Qt.Modifier.ALT | Qt.Key.Key_Left), self, self.back_to_list)
+        self._shortcut(QKeySequence(Qt.Modifier.ALT | Qt.Key.Key_Left), self.back_to_list)
         self.follow_button = QPushButton("Follow")
         self.follow_button.setToolTip("Keep this playlist under Followed")
         self.follow_button.clicked.connect(lambda: self.toggle_follow(self.current))
@@ -837,6 +726,7 @@ class Window(QMainWindow):
         below.addWidget(self.panel_fold)
         below.addWidget(self.track_panel)
         layout.addLayout(below, 1)
+        self.main_page = central  # the first start screen takes its place for a while
         self.setCentralWidget(central)
         self._fit_size()
         self.search.setFocus()
@@ -1209,37 +1099,70 @@ class Window(QMainWindow):
             )
         return True
 
-    def ask_channel(self, first: bool = False):
-        dialog = ChannelDialog(self, self.channel, first)
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        if accepted and dialog.url is not None:
+    def ask_channel(self):
+        dialog = ChannelDialog(self, self.channel)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.url is not None:
             self.set_channel(dialog.url)
-        elif first:  # closed: asked once all the same, like Skip
-            self.set_channel("")
 
     def first_start(self):
-        """Once the window shows: set up yt-dlp if there is none, ask for the channel once."""
+        """Once the window shows: if yt-dlp is missing or the channel was never asked, the
+        first start screen instead of the window until "Start"."""
+        found = yt.ytdlp_info()
+        if found is not None and self.channel_asked():
+            if yt.js_runtime() is None:
+                self.statusBar().showMessage(NO_JS_RUNTIME)
+            return
+        page = self.first_page = FirstStart(yt.own_folder or ytdlp_folder(), found, not self.channel_asked())
+        page.channel_saved.connect(self.set_channel)
+        page.ytdlp_installed.connect(lambda _: self._ytdlp_installed())
+        page.started.connect(self.end_first_start)
+        box = self.first_box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.addWidget(page)
+        self.takeCentralWidget()  # kept in main_page, loading on meanwhile
+        self.setCentralWidget(box)
+        for shortcut in self.shortcuts:
+            shortcut.setEnabled(False)
+        page.focus_first()
+
+    def first_start_shown(self) -> bool:
+        return self.first_page is not None and self.centralWidget() is self.first_box
+
+    def end_first_start(self):
+        """ "Start": the window. A download still running goes on, its message comes later."""
+        if self.first_start_shown():
+            self.takeCentralWidget()  # kept in first_box: a download still running ends there
+            self.setCentralWidget(self.main_page)
+        for shortcut in self.shortcuts:
+            shortcut.setEnabled(True)
         if yt.ytdlp_info() is None:
-            self.setup_ytdlp()
+            if self.first_page.ytdlp.process is None:
+                self.statusBar().showMessage(NO_YTDLP)
         elif yt.js_runtime() is None:
             self.statusBar().showMessage(NO_JS_RUNTIME)
-        if not self.channel_asked():  # once: an own channel, or skip it
-            self.ask_channel(first=True)
+        self.search.setFocus()
 
     def setup_ytdlp(self, missing: bool = True) -> bool:
         """The yt-dlp setup dialog; True if yt-dlp was installed."""
+        if self.first_page is not None and self.first_page.ytdlp.process is not None:
+            self.statusBar().showMessage("yt-dlp is being set up, from the first start")
+            return False
         dialog = YtdlpDialog(self, yt.own_folder or ytdlp_folder(), missing)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             if yt.ytdlp_info() is None:
                 self.statusBar().showMessage(NO_YTDLP)
             return False
+        self._ytdlp_installed()
+        return True
+
+    def _ytdlp_installed(self):
         found = yt.ytdlp_info()
         self.statusBar().showMessage(
             f"yt-dlp {found.version if found else ''} is set up"
             + ("" if yt.js_runtime() else f"; {NO_JS_RUNTIME}")
         )
         self.load_playlists()
-        return True
 
     def about_text(self) -> str:
         found = yt.ytdlp_info()
@@ -2874,6 +2797,8 @@ class Window(QMainWindow):
         if not self.isMaximized() and not self.isFullScreen():  # the size, for the next start
             self.settings.setValue("window_size", self.size())
         self.settings.setValue("maximized", self.isMaximized())
+        if self.first_page is not None:  # half-way: nothing is half set up
+            self.first_page.stop()
         self.queue.clear()
         self.to_analyse.clear()
         self.update_timer.stop()

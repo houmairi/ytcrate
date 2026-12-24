@@ -60,6 +60,11 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
 
 ## How it works
 
+- **First start:** after the legal notice, one screen asks for the two things
+  ytcrate needs, yt-dlp and your YouTube channel; "Start" opens the window once
+  the channel is saved or skipped (yt-dlp can wait). It comes back as long as
+  yt-dlp is missing or the channel was neither saved nor skipped, so closing
+  ytcrate half-way leaves nothing half set up.
 - **yt-dlp** is not part of ytcrate. If none is found at the first start,
   ytcrate offers to download it: the standalone binary for your system
   (`yt-dlp.exe`, `yt-dlp_macos`, `yt-dlp_linux`) from yt-dlp's official
@@ -67,7 +72,7 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   against the release's `SHA2-256SUMS`, into ytcrate's data folder
   (`~/.local/share/ytcrate/bin/` on Linux, `%LOCALAPPDATA%\ytcrate\bin` on
   Windows, `~/Library/Application Support/ytcrate/bin` on macOS). Nothing is downloaded before you
-  confirm; Options → "Set up yt-dlp…" does it again later. A yt-dlp you
+  click "Download yt-dlp" ("Details" says which file and where it goes); Options → "Set up yt-dlp…" does it again later. A yt-dlp you
   installed yourself ([how](https://github.com/yt-dlp/yt-dlp/wiki/Installation))
   is used when there is none from ytcrate or when yours is newer.
 - **yt-dlp updates:** YouTube breaks old yt-dlp versions every few weeks, and
@@ -105,7 +110,7 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   come in one by one ("…" while asked, "?" if YouTube does not say).
 
 - **My playlists** are the playlists of your own YouTube channel. At the first
-  start ytcrate asks for it once: its `@handle` (e.g. `@Roktoru`), a link to the
+  start ytcrate asks for it once, on the first start screen: its `@handle` (e.g. `@Roktoru`), a link to the
   channel or to its playlists page. "Skip" uses ytcrate without one: then no
   channel is asked for its playlists at all, and "My playlists" says so, with a
   button to set one. Options → "My YouTube channel…" (or right-click the sleeves) changes it

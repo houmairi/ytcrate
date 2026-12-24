@@ -16,7 +16,7 @@ from test_index import make_mixxx
 from audio import make
 from test_library import flac
 from ytcrate import app as app_module
-from ytcrate import tracklist, yt
+from ytcrate import firststart, tracklist, yt
 
 DENIED = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
 
@@ -319,32 +319,56 @@ def test_channel_is_kept_across_restarts(window, tmp_path):
         again.close()
 
 
-def test_channel_dialog(window, monkeypatch):
-    answers = []
+def channel_cases(form, saved):
+    """The channel part, in the dialog or on the first start screen: checked, then saved."""
+    form.field.setText("typo with spaces")
+    form.save()
+    assert saved == [] and form.error.isVisibleTo(form)
+    form.field.setText("youtube.com/@Mine")
+    form.save()
+    assert saved[-1] == "https://www.youtube.com/@Mine/playlists" and not form.error.isVisibleTo(form)
 
-    def exec_(dialog):
-        dialog.field.setText(answers.pop(0))
-        if answers and answers[0] == "skip":
-            answers.pop(0)
-            dialog.skip()
-        else:
-            dialog.accept()
-            if dialog.result() != app_module.QDialog.DialogCode.Accepted:  # not a channel
-                assert dialog.error.isVisibleTo(dialog)
-                dialog.field.setText(answers.pop(0))
-                dialog.accept()
-        return dialog.result()
 
-    monkeypatch.setattr(app_module.ChannelDialog, "exec", exec_)
-    answers += ["typo with spaces", "youtube.com/@Mine"]
-    window.ask_channel(first=True)
+@pytest.mark.parametrize("on", ["dialog", "screen"])
+def test_channel_dialog(window, monkeypatch, on):
+    if on == "dialog":
+        def exec_(dialog):
+            assert dialog.field.text() == ""
+            saved = []
+            dialog.form.saved.connect(saved.append)
+            channel_cases(dialog.form, saved)
+            return dialog.result()
+
+        monkeypatch.setattr(app_module.ChannelDialog, "exec", exec_)
+        window.ask_channel()
+        dialog = app_module.ChannelDialog(window, window.channel)
+        assert dialog.field.text() == "@Mine"  # Options: the one set, changed or emptied there
+        assert not dialog.form.skip_button.isVisibleTo(dialog)
+    else:
+        monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: yt.Ytdlp("/usr/bin/yt-dlp", "2026.12.08"))
+        window.first_start()
+        page = window.first_page
+        assert window.first_start_shown() and not page.start.isVisibleTo(page)
+        saved = []
+        page.channel_saved.connect(saved.append)
+        channel_cases(page.channel, saved)
+        assert page.start.isVisibleTo(page)
     assert window.channel == "https://www.youtube.com/@Mine/playlists"
-    first = app_module.ChannelDialog(window, window.channel, first=True)
-    assert first.field.text() == "@Mine"
-    assert "Skip" in [b.text() for b in first.buttons.buttons()]
-    answers += ["@Mine", "skip"]
-    window.ask_channel(first=True)
+
+
+def test_first_start_skip_and_start(window, monkeypatch):
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: None)
+    window.first_start()
+    page = window.first_page
+    assert window.centralWidget() is window.first_box
+    assert not any(s.isEnabled() for s in window.shortcuts)  # Ctrl+1 … wait for Start
+    assert page.channel.skip_button.isVisibleTo(page) and not page.start.isVisibleTo(page)
+    page.channel.skip_button.click()
     assert window.channel_asked() and window.channel == ""
+    assert page.start.isVisibleTo(page) and page.channel.note.text() == firststart.NO_CHANNEL_SAVED
+    page.start.click()  # yt-dlp can wait
+    assert not window.first_start_shown() and all(s.isEnabled() for s in window.shortcuts)
+    assert window.statusBar().currentMessage() == app_module.NO_YTDLP
 
 
 def test_cookie_browser_goes_to_every_yt_dlp_run(window, tmp_path):
@@ -1079,7 +1103,8 @@ def test_mixes_in_a_crate_move_past_hidden_rows(window):
     assert window.mix_seed is rows[0] and shown(window) == [0, 1]
 
 
-def test_ytdlp_setup_dialog(window, tmp_path, monkeypatch):
+@pytest.mark.parametrize("on", ["dialog", "screen"])
+def test_ytdlp_setup_dialog(window, tmp_path, monkeypatch, on):
     from test_ytdlp_fetch import release
 
     from ytcrate import ytdlp_fetch
@@ -1090,43 +1115,109 @@ def test_ytdlp_setup_dialog(window, tmp_path, monkeypatch):
     monkeypatch.setattr(yt, "own_folder", folder)
     name = ytdlp_fetch.asset()
     qt = QApplication.instance()
+    if on == "dialog":
+        dialog = app_module.YtdlpDialog(window, folder)
+        setup = dialog.setup
+    else:
+        window.first_start()
+        setup = window.first_page.ytdlp
+    installed = []
+    setup.installed.connect(installed.append)
 
-    def run(dialog):
-        dialog.start()
-        window.wait(lambda: dialog.process is None)
-        return dialog
+    def run():
+        setup.start()
+        window.wait(lambda: setup.process is None)
 
+    # what, from where, which checksum and where to: behind Details; nothing downloaded before the click
+    assert "GitHub" in setup.text.text() and "checksum" in setup.text.text()
+    assert not setup.details.isVisibleTo(setup)
+    setup.details_button.click()
+    assert setup.details.isVisibleTo(setup)
+    for words in ("github.com/yt-dlp/yt-dlp", name, ytdlp_fetch.SUMS, str(folder), ytdlp_fetch.INSTALL_HELP):
+        assert words in setup.details.text()
+    assert not folder.exists()
     # a broken release: a clear error, the manual way, and "Try again"
-    monkeypatch.setattr(app_module.YtdlpDialog, "releases", release(tmp_path / "bad", listed=b"x", name=name))
-    dialog = run(app_module.YtdlpDialog(window, folder))
-    assert "github.com/yt-dlp/yt-dlp" in dialog.text.text() and name in dialog.text.text()
-    assert dialog.result() != app_module.QDialog.DialogCode.Accepted
-    assert dialog.error.isVisibleTo(dialog)
-    assert "Checksum" in dialog.error.text() and ytdlp_fetch.INSTALL_HELP in dialog.error.text()
-    assert dialog.download.text() == "Try again" and dialog.download.isEnabled()
+    monkeypatch.setattr(app_module.YtdlpSetup, "releases", release(tmp_path / "bad", listed=b"x", name=name))
+    run()
+    assert installed == [] and setup.error.isVisibleTo(setup)
+    assert "Checksum" in setup.error.text() and ytdlp_fetch.INSTALL_HELP in setup.error.text()
+    assert setup.download.text() == "Try again" and setup.download.isEnabled()
     assert yt.ytdlp_info() is None
     # a good one: installed, checked, and used from now on
-    monkeypatch.setattr(app_module.YtdlpDialog, "releases", release(tmp_path / "good", name=name))
-    dialog = run(dialog)
-    assert dialog.result() == app_module.QDialog.DialogCode.Accepted
-    assert dialog.bar.value() == 100
+    monkeypatch.setattr(app_module.YtdlpSetup, "releases", release(tmp_path / "good", name=name))
+    run()
+    assert installed == [str(folder / ytdlp_fetch.binary_name())]
+    assert setup.bar.value() == 100
     assert yt.ytdlp_info().path == str(folder / ytdlp_fetch.binary_name())
+    if on == "dialog":
+        assert dialog.result() == app_module.QDialog.DialogCode.Accepted
+    else:  # in place: ready, the buttons gone
+        found = yt.ytdlp_info()  # Windows: the fake binary does not run, its version stays unknown
+        assert setup.ready.isVisibleTo(setup) and setup.ready.text() == firststart.ready_text(found)
+        assert setup.ready.text() == ("yt-dlp 2026.12.12 is ready" if found.version else "yt-dlp is ready")
+        assert not setup.download.isVisibleTo(setup) and not setup.error.isVisibleTo(setup)
+        assert window.statusBar().currentMessage().startswith(f"yt-dlp {found.version} is set up")
     qt.processEvents()
 
 
-def test_first_start_offers_ytdlp_only_when_missing(window, monkeypatch):
-    shown = []
-    monkeypatch.setattr(app_module.YtdlpDialog, "exec", lambda dialog: shown.append(dialog) or 0)
-    monkeypatch.setattr(window, "ask_channel", lambda first=False: None)
-    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: None)
-    window.first_start()
-    assert len(shown) == 1
-    assert window.statusBar().currentMessage() == app_module.NO_YTDLP
-    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: yt.Ytdlp("/usr/bin/yt-dlp", "2026.12.12"))
+def test_first_start_shows_only_what_is_open(window, monkeypatch):
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: yt.Ytdlp("/usr/bin/yt-dlp", "2026.12.08"))
     monkeypatch.setattr(yt, "js_runtime", lambda: None)
-    window.first_start()
-    assert len(shown) == 1
+    window.set_channel("@Someone")
+    window.first_start()  # both there: no screen
+    assert window.first_page is None and not window.first_start_shown()
     assert window.statusBar().currentMessage() == app_module.NO_JS_RUNTIME
+
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: None)
+    window.first_start()  # only yt-dlp missing: no channel part, Start at once
+    page = window.first_page
+    assert window.first_start_shown() and page.start.isVisibleTo(page)
+    assert not page.channel.isVisibleTo(page)
+    assert page.ytdlp.download.isVisibleTo(page) and page.ytdlp.runtime.isVisibleTo(page)
+    assert app_module.NO_JS_RUNTIME in page.ytdlp.runtime.text()
+    page.ytdlp.later.click()  # Not now: said where it is later, Download stays
+    assert page.later_note.isVisibleTo(page) and page.ytdlp.download.isVisibleTo(page)
+    page.start.click()
+    assert window.statusBar().currentMessage() == app_module.NO_YTDLP
+
+
+def test_first_start_with_ytdlp_there(window, monkeypatch):
+    monkeypatch.setattr(yt, "ytdlp_info", lambda refresh=False: yt.Ytdlp("/usr/bin/yt-dlp", "2026.12.08"))
+    monkeypatch.setattr(yt, "js_runtime", lambda: "deno")
+    window.first_start()
+    setup = window.first_page.ytdlp
+    assert setup.ready.text() == "yt-dlp 2026.12.08 is ready" and setup.ready.isVisibleTo(setup)
+    assert not setup.download.isVisibleTo(setup) and not setup.later.isVisibleTo(setup)
+    assert not setup.runtime.isVisibleTo(setup)
+
+
+def test_closing_the_first_start_half_way(tmp_path, monkeypatch, window):
+    from test_ytdlp_fetch import release
+
+    from ytcrate import ytdlp_fetch
+
+    monkeypatch.setattr(yt, "_found", False)
+    monkeypatch.setattr(yt, "system_ytdlp", lambda: None)
+    folder = tmp_path / "data" / "bin"
+    monkeypatch.setattr(yt, "own_folder", folder)
+    monkeypatch.setattr(app_module.YtdlpSetup, "releases", release(tmp_path / "good", name=ytdlp_fetch.asset()))
+    window.first_start()
+    page = window.first_page
+    page.channel.field.setText("@Typed")  # typed, not saved
+    page.ytdlp.start()
+    assert page.ytdlp.process is not None
+    window.close()
+    assert page.ytdlp.process is None
+    assert not (folder / ytdlp_fetch.binary_name()).exists()
+    assert not (folder / (ytdlp_fetch.binary_name() + ".part")).exists()
+    assert not window.channel_asked()
+    again = make_window(QApplication.instance(), tmp_path)
+    try:
+        again.first_start()  # asked again, all of it
+        assert again.first_start_shown() and again.first_page.channel.isVisibleTo(again.first_page)
+        assert again.first_page.ytdlp.download.isVisibleTo(again.first_page)
+    finally:
+        again.close()
 
 
 def test_legal_notice_once(tmp_path, monkeypatch):
