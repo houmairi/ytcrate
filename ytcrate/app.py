@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QByteArray, QItemSelectionModel, QMimeData, QProcess, QProcessEnvironment, QSettings, QSize,
-    QStandardPaths, Qt, QTimer, QUrl,
+    QStandardPaths, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
@@ -22,10 +22,11 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, rekordbox, release, system, theme, update, yt, ytdlp_fetch
+from . import crates, index, mix, mixxx_sync, rekordbox, release, system, theme, tracklist, update, yt, ytdlp_fetch
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
+from .tracklist import BPM, CHANNEL, GENRE, HEADERS, KEY, LENGTH, NUMBER, STATUS, TITLE
 
 PARALLEL = 2
 ATTEMPTS = 8
@@ -33,10 +34,8 @@ RETRY_PAUSE_MS = 1000
 BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
 ANALYSE_MAX = 20 * 60  # seconds; longer ones are DJ sets, without one BPM and key
-STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY, GENRE = range(7)
-HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key", "Genre"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
-GREEN, RED, GREY = QColor(theme.HONEY), QColor(theme.ERROR), QColor(theme.MUTED)  # ready, failed, unavailable
+RED, GREY = QColor(theme.ERROR), QColor(theme.MUTED)  # errors, hints
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
@@ -94,26 +93,97 @@ def dragged_tracks(data: QMimeData) -> list[yt.Track]:
 
 class TrackTable(QTableWidget):
     """Rows whose file exists can be dragged out as files, any row onto a crate.
-    In a crate, rows are dragged to another place to reorder them."""
+    In a crate, rows are dragged to another place to reorder them.
+    Painted by tracklist.TrackDelegate; a click on Download, Retry or Find sends
+    action(row, column) and neither selects nor starts a drag."""
+
+    action = Signal(int, int)
 
     def __init__(self, file_of, track_of):
         super().__init__(0, len(HEADERS))
         self.file_of = file_of  # row -> path or None
         self.track_of = track_of  # row -> yt.Track
         self.reorder = None  # set while a crate is shown: reorder(rows, before_row)
+        self.filled: set[int] = set()  # rows whose key chip is filled (fits the selected track)
+        self.pressed = None  # (row, column) of a button cell pressed, until the mouse is let go
+        self.hover_row = -1  # the row under the mouse, lit up whole
+        self.delegate = tracklist.TrackDelegate(self)
+        self.setItemDelegate(self.delegate)
         self.setHorizontalHeaderLabels(HEADERS)
-        self.verticalHeader().hide()
+        for column in range(len(HEADERS)):
+            align = Qt.AlignmentFlag.AlignRight if column in tracklist.RIGHT else (
+                Qt.AlignmentFlag.AlignHCenter if column == KEY else Qt.AlignmentFlag.AlignLeft
+            )
+            self.horizontalHeaderItem(column).setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+        rows = self.verticalHeader()
+        rows.hide()
+        rows.setMinimumSectionSize(tracklist.ROW_HEIGHT)
+        rows.setDefaultSectionSize(tracklist.ROW_HEIGHT)
+        rows.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.setShowGrid(False)
-        self.setAlternatingRowColors(True)
+        self.setAlternatingRowColors(False)
+        self.setWordWrap(False)
+        self.setMouseTracking(True)  # hover, and the hand over buttons
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header = self.horizontalHeader()
+        header.setHighlightSections(False)
         header.setSectionResizeMode(TITLE, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((STATUS, 110), (CHANNEL, 200), (LENGTH, 70), (BPM, 60), (KEY, 75)):
+        for column, width in tracklist.WIDTHS.items():
             self.setColumnWidth(column, width)
+
+    def button_at(self, position) -> tuple[int, int] | None:
+        """(row, column) if position is on Download, Retry or Find."""
+        index = self.indexAt(position)
+        if not index.isValid() or self.isRowHidden(index.row()):
+            return None
+        rect = self.delegate.button_rect(self.visualRect(index), index)
+        return (index.row(), index.column()) if rect is not None and rect.contains(position) else None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and (cell := self.button_at(event.position().toPoint())):
+            self.pressed = cell
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.pressed is not None:
+            event.accept()  # no drag and no rubber band from a button
+            return
+        position = event.position().toPoint()
+        self.set_hover(self.rowAt(position.y()))
+        on_button = self.button_at(position) is not None
+        self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if on_button else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.set_hover(-1)
+        super().leaveEvent(event)
+
+    def set_hover(self, row: int):
+        if row != self.hover_row:
+            self.hover_row = row
+            self.viewport().update()
+
+    def mouseReleaseEvent(self, event):
+        if self.pressed is not None:
+            cell, self.pressed = self.pressed, None
+            event.accept()
+            if event.button() == Qt.MouseButton.LeftButton and self.button_at(event.position().toPoint()) == cell:
+                self.action.emit(*cell)
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.button_at(event.position().toPoint()) is not None:
+            event.accept()  # the first click did it already
+            return
+        super().mouseDoubleClickEvent(event)
 
     def rows(self) -> list[int]:
         """Selected rows that are shown (Ctrl+A also selects the ones a filter hides)."""
@@ -362,6 +432,7 @@ class Window(QMainWindow):
         self.replaced_genres: dict[str, str] = self._load_replaced()
         self.read_mixxx()
         self.tracks: list[yt.Track] = []
+        self.row_values: list[tuple[float | None, str] | None] = []  # BPM and key by row, as refresh() saw them
         self.current: yt.Playlist | None = None  # the playlist in the track table
         self.crates: dict[str, crates.Crate] = {}  # by name
         self.crate: crates.Crate | None = None  # the crate in the track table
@@ -553,6 +624,9 @@ class Window(QMainWindow):
         self.table = TrackTable(self.file_of_row, lambda row: self.tracks[row])
         self.table.doubleClicked.connect(lambda index: self.activate(index.row()))
         self.table.customContextMenuRequested.connect(self.context_menu)
+        self.table.action.connect(self.cell_clicked)
+        self.table.itemSelectionChanged.connect(self.update_chips)
+        self.table.currentCellChanged.connect(lambda *_: self.update_chips())
         download = QAction("Download", self.table, shortcut=QKeySequence(Qt.Key.Key_Return))
         download.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
         download.triggered.connect(self.download_selected)
@@ -1687,29 +1761,40 @@ class Window(QMainWindow):
         if tracks:
             self.read_mixxx()
         self.tracks = tracks
+        self.row_values = [None] * len(tracks)
         self.table.setRowCount(len(tracks))
         for row, track in enumerate(tracks):
             length = f"{track.duration // 60}:{track.duration % 60:02d}" if track.duration else ""
-            for column, text in enumerate(("", track.title, track.channel, length, "", "", "")):
-                self.table.setItem(row, column, QTableWidgetItem(text))
-            self.table.item(row, BPM).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            texts = {NUMBER: str(row + 1), TITLE: track.title, CHANNEL: track.channel, LENGTH: length}
+            for column in range(len(HEADERS)):
+                self.table.setItem(row, column, QTableWidgetItem(texts.get(column, "")))
         self.refresh()
 
     def bpm_key(self, track) -> tuple[float | None, str] | None:
         """From Mixxx for the file on disk, else what the track index last saw."""
         return self.mixxx.get(self.library.path(track.id)) or self.index.bpm_key(track.id)
 
-    def status_of(self, track) -> tuple[str, str, QColor | None]:
+    def status_of(self, track) -> tuple[str, str, str, int]:
+        """(kind, word, tooltip, progress) of a track's status (tracklist's kinds): each kind has
+        its own sign and word, so none is told only by colour."""
         status, tip = self.state.get(track.id, ("", ""))
         if status == "failed":
-            return "✗ failed", tip, RED
+            return tracklist.FAILED, "Retry", tip or "The download failed", 0
+        if status == "waiting":
+            return tracklist.WAITING, "Waiting", "Waits for its turn", 0
+        if status.startswith("retry"):  # YouTube refused it, it is tried again in a moment
+            return tracklist.WAITING, "Waiting", f"{tip}: trying again ({status.split()[-1]})", 0
+        if status == "converting":
+            return tracklist.PROGRESS_KIND, "Converting", "Downloaded, being converted", 100
+        if status.endswith("%"):
+            return tracklist.PROGRESS_KIND, status, "Downloading", int(status.split()[0])
         if status:
-            return status, tip, None
+            return tracklist.WAITING, status, tip, 0
         if path := self.library.path(track.id):
-            return "✓ ready", path, GREEN
+            return tracklist.READY, "Ready", path, 0
         if not track.available:
-            return "unavailable", "", GREY
-        return "", "Double-click to download", None
+            return tracklist.UNAVAILABLE, "Unavailable", "YouTube does not show this video", 0
+        return tracklist.DOWNLOAD, "Download", "Click to download", 0
 
     def refresh(self):
         analysing = {t.id for t in self.to_analyse}
@@ -1719,13 +1804,25 @@ class Window(QMainWindow):
             seed = None
         fitting, self.mix_left_out = 0, []
         for row, track in enumerate(self.tracks):
-            text, tip, color = self.status_of(track)
+            kind, word, tip, progress = self.status_of(track)
             item = self.table.item(row, STATUS)
-            item.setText(text)
-            item.setForeground(color or self.palette().text())
-            bpm, key = self.bpm_key(track) or (None, "")
-            self.table.item(row, BPM).setText("…" if track.id in analysing else index.format_bpm(bpm))
-            self.table.item(row, KEY).setText(mix.format_key(key))
+            item.setText(word)
+            item.setData(tracklist.KIND, kind)
+            item.setData(tracklist.PROGRESS, progress)
+            values = self.bpm_key(track)
+            self.row_values[row] = values
+            bpm, key = values or (None, "")
+            findable = (
+                not values and track.id not in analysing and track.available and (track.duration or 0) <= ANALYSE_MAX
+            )
+            item = self.table.item(row, BPM)
+            item.setText("…" if track.id in analysing else "Find" if findable else index.format_bpm(bpm))
+            item.setData(tracklist.KIND, tracklist.FIND if findable else "")
+            item.setToolTip("Find BPM and key" if findable else tip)
+            code = mix.key_text(key, "camelot")
+            item = self.table.item(row, KEY)
+            item.setText(code or key)
+            item.setToolTip(mix.key_text(key) or tip)
             fit = mix.fits(seed, (bpm, key)) if seed else True
             self.table.setRowHidden(row, not fit)
             fitting += bool(fit)
@@ -1733,8 +1830,9 @@ class Window(QMainWindow):
                 self.mix_left_out.append(track)
             path = self.library.path(track.id)
             self.table.item(row, GENRE).setText(self.library.genre(path) if path else track.genre)
-            for column in range(len(HEADERS)):
+            for column in (NUMBER, TITLE, CHANNEL, LENGTH, GENRE, STATUS):
                 self.table.item(row, column).setToolTip(tip)
+        self.update_chips()
         if seed:
             left_out = len(self.mix_left_out)
             text = f"Mixes with <b>{escape(self.mix_seed.title)}</b>: {fitting} of {len(self.tracks)} tracks"
@@ -1749,6 +1847,33 @@ class Window(QMainWindow):
         self.missing.setEnabled(bool(missing and bulk))
         if self.running or self.queue:
             self.statusBar().showMessage(f"Downloading {len(self.running)}, waiting {len(self.queue)}")
+
+    def selected_row(self) -> int | None:
+        """The selected track's row: the last one clicked if several are selected."""
+        rows = self.table.rows()
+        current = self.table.currentRow()
+        return current if current in rows else (rows[-1] if rows else None)
+
+    def update_chips(self):
+        """Key chips of the tracks that fit the selected one, and its own, are filled."""
+        row = self.selected_row()
+        values = self.row_values
+        seed = values[row] if row is not None and row < len(values) else None
+        filled = set()
+        if seed and mix.camelot(seed[1]):
+            filled = {r for r, other in enumerate(values) if r == row or mix.fits(seed, other)}
+        if filled != self.table.filled:
+            self.table.filled = filled
+            self.table.viewport().update()
+
+    def cell_clicked(self, row, column):
+        """A click on Download or Retry (status) or on Find (BPM)."""
+        if row >= len(self.tracks):
+            return
+        if column == STATUS:
+            self.download([self.tracks[row]])
+        elif column == BPM:
+            self.analyse([self.tracks[row]])
 
     @staticmethod
     def fits_seed(values) -> bool:

@@ -116,8 +116,8 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   `%LOCALAPPDATA%\Mixxx\`, on macOS in
   `~/Library/Containers/org.mixxx.mixxx/Data/Library/Application Support/Mixxx/`
   (Flatpak: `~/.var/app/org.mixxx.Mixxx/.mixxx/`); ytcrate looks there.
-- **BPM and key before downloading**: select tracks (Ctrl+A for all), right-click,
-  "Find BPM and key". ytcrate fetches the audio a download would get, analyses it
+- **BPM and key before downloading**: click "Find" in a track's BPM column, or
+  select tracks (Ctrl+A for all), right-click, "Find BPM and key". ytcrate fetches the audio a download would get, analyses it
   and keeps only the result; about 2-3 s per track, one at a time, with pauses from
   5 waiting tracks on. It does what Mixxx does with its default settings
   (`ytcrate/analyse.py`, a port of Mixxx's GPL code): on 1060 tracks, 99% had the
@@ -130,7 +130,8 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   ±6 % of the track's, of half or of double it. Tracks without BPM or key are not
   guessed: the bar above the list says how many were left out, and its "Find BPM
   and key" button analyses them (they show up if they fit). The Key column shows
-  the Camelot code first (`8A Am`). Ctrl+A, "Download missing" and moving rows in
+  the Camelot code as a chip (`8A`, the key's name `Am` in its tooltip); the chips
+  of the tracks that fit the selected one, and its own, are filled. Ctrl+A, "Download missing" and moving rows in
   a crate act on the tracks that show.
 - **Similar tracks** (right-click a track): a "song radio" of about 25 tracks,
   merged from YouTube's automatic mix of the track (`RD<video id>`) and the mixes
@@ -214,7 +215,10 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   Camelot code `8A`.
 - **Search results** go to `~/Music/YouTube/` and not into the archive, so a
   later playlist run still fetches the track into its playlist folder.
-- "✓ ready" is found through the YouTube link in the file's tags (`purl`, in M4A
+- **Status** (last column): a record and "Ready", a ring that fills while it
+  downloads ("62 %"), an empty ring "Waiting", an arrow "Download" and a crossed
+  ring "Retry" (the reason in its tooltip); a click on "Download" or "Retry" does it.
+- "Ready" is found through the YouTube link in the file's tags (`purl`, in M4A
   the comment, which yt-dlp's `--embed-metadata` writes; ytcrate adds a `purl` to
   every download, M4A too), so renamed or moved files are still recognised, in any format.
 - YouTube refuses some downloads at random (HTTP 403). They are retried up to
@@ -262,7 +266,7 @@ ytcrate keeps YouTube's AAC stream as it is by default, without re-encoding.
 | FLAC | decoded, lossless (what ytcrate did before) | most software, CDJ-2000NXS2 and newer | ~5-6 MB/min |
 
 The setting applies to new downloads. Files already there stay as they are and keep
-working: a music folder can mix formats ("✓ ready", genres, crates, Mixxx, "Similar
+working: a music folder can mix formats ("Ready", genres, crates, Mixxx, "Similar
 tracks" and BPM/key work for each). Tags are read and written with mutagen; a tag
 change goes into a copy that then replaces the file, so a file is never half written.
 
