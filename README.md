@@ -144,6 +144,14 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   (`ytcrate/analyse.py`, a port of Mixxx's GPL code): on 1060 tracks, 99% had the
   same BPM and key as in Mixxx (2026-12-18). Once Mixxx has analysed the file, its
   values are shown. Tracks over 20 minutes are left out.
+- **The track panel**, right of the list, shows the selected track (the last one
+  clicked if several are) as a record: its Camelot code, BPM and length on the
+  label ("?" and "BPM ?" while they are not known). Under it: Download (if the
+  file is not there yet), Find BPM and key, Similar tracks, Add to crate, Set
+  genre and Write tags (for files), Open on YouTube; and "Mixes with this track":
+  the tracks of the open list that fit it, in list order, the same ones the
+  filter below keeps. A click on one selects it in the list. Below 1200 px window
+  width the panel is folded; the button at the right edge opens it.
 - **Mixes with this track** (right-click a track with BPM and key): only the
   tracks in the list that fit it stay; "Show all" or opening another list brings
   back the rest. A track fits when its key is the same, the relative major/minor

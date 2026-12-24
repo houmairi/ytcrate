@@ -20,12 +20,13 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy,
     QStackedWidget, QStatusBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import (
-    covers, crates, shelf, index, mix, mixxx_sync, rekordbox, release, system, theme, thumbs, tracklist, update, yt, ytdlp_fetch,
+    covers, crates, shelf, index, mix, mixxx_sync, rekordbox, release, system, theme, thumbs, tracklist, trackpanel, update, yt,
+    ytdlp_fetch,
 )
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
@@ -34,6 +35,7 @@ from .shelf import Shelf
 from .sleeves import PLAYLIST, FlowLayout, Sleeves
 from .titleblock import CREAM, FOG, HONEY, TitleBlock, summary
 from .tracklist import BPM, CHANNEL, GENRE, HEADERS, KEY, LENGTH, NUMBER, STATUS, TITLE
+from .trackpanel import TrackPanel
 
 PARALLEL = 2
 ATTEMPTS = 8
@@ -45,6 +47,7 @@ COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
 TABS = [("crates", "Crates"), ("playlists", "My playlists"), ("followed", "Followed"), ("genres", "Genres")]
 START_SIZE, MIN_SIZE = (1280, 860), (1000, 650)  # the window (issues/18-redesign.md)
 COMPACT_BELOW = 900  # window height: below it the title block is one line, the shelf's covers small
+FOLD_BELOW = 1200  # window width: below it the track panel is folded, a button at the right edge opens it
 SHELF_SLIDE_MS = 160  # the shelf sliding in while tracks are dragged in another tab
 GENRE_FIELD = 240  # pixels: "Other genre" and "Extra words" beside the genre buttons
 GENRE_GAP = 8  # between the genre buttons
@@ -736,6 +739,32 @@ class Window(QMainWindow):
         self.update_timer = QTimer(self, interval=UPDATE_MS)
         self.update_timer.timeout.connect(self.auto_check)
 
+        # ---- the track panel: the selected track as a record, and what mixes with it
+        self.track_panel = TrackPanel()
+        self.panel_track: yt.Track | None = None  # the track it shows
+        self.panel_open = False  # unfolded by hand in a narrow window
+        self.track_panel.mix_chosen.connect(self.select_track_row)
+        buttons = self.track_panel.buttons
+        on_track = {
+            trackpanel.DOWNLOAD: lambda t: self.download([t]),
+            trackpanel.FIND: lambda t: self.analyse([t]),
+            trackpanel.SIMILAR: self.open_radio,
+            trackpanel.GENRE: lambda t: self.ask_genre([t]),
+            trackpanel.TAGS: lambda t: self.write_bpm_key([t]),
+            trackpanel.YOUTUBE: lambda t: QDesktopServices.openUrl(QUrl(t.url)),
+        }
+        for key, slot in on_track.items():
+            buttons[key].clicked.connect(lambda _=False, slot=slot: self.panel_track and slot(self.panel_track))
+        self.panel_crates = QMenu(buttons[trackpanel.ADD])
+        self.panel_crates.aboutToShow.connect(
+            lambda: self.fill_crate_menu(self.panel_crates, [self.panel_track] if self.panel_track else [])
+        )
+        buttons[trackpanel.ADD].setMenu(self.panel_crates)
+        self.panel_fold = QPushButton("‹")
+        self.panel_fold.setObjectName("panelFold")
+        self.panel_fold.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.panel_fold.clicked.connect(self.toggle_panel)
+
         panel = QFrame()
         panel.setObjectName("panel")
         inside = QVBoxLayout(panel)
@@ -754,9 +783,17 @@ class Window(QMainWindow):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(12)
         layout.addLayout(top)
-        layout.addWidget(self.shelf_box)
-        layout.addWidget(self.genres)
-        layout.addWidget(panel, 1)
+        below = QHBoxLayout()
+        below.setSpacing(12)
+        left = QVBoxLayout()
+        left.setSpacing(12)
+        left.addWidget(self.shelf_box)
+        left.addWidget(self.genres)
+        left.addWidget(panel, 1)
+        below.addLayout(left, 1)
+        below.addWidget(self.panel_fold)
+        below.addWidget(self.track_panel)
+        layout.addLayout(below, 1)
         self.setCentralWidget(central)
         self._fit_size()
         self.search.setFocus()
@@ -774,6 +811,8 @@ class Window(QMainWindow):
         compact = self.height() < COMPACT_BELOW
         self.title.set_compact(compact)
         self.shelf.set_compact(compact)
+        self.track_panel.set_compact(compact)
+        self._place_panel()
         if self.shelf_slide.state() != QPropertyAnimation.State.Running:
             self.shelf_box.setMaximumHeight(self.shelf.height())
 
@@ -2181,6 +2220,7 @@ class Window(QMainWindow):
         self.missing.setEnabled(bool(missing and bulk))
         self.missing.setVisible(bool(missing and bulk) and self.stack.currentWidget() is self.table)
         self._update_title()
+        self._place_panel()
         if self.running or self.queue:
             self.statusBar().showMessage(f"Downloading {len(self.running)}, waiting {len(self.queue)}")
 
@@ -2201,6 +2241,90 @@ class Window(QMainWindow):
         if filled != self.table.filled:
             self.table.filled = filled
             self.table.viewport().update()
+        self._update_panel(row)
+
+    # ---- the track panel ------------------------------------------------------
+
+    def _place_panel(self):
+        """The panel beside the tracks; below FOLD_BELOW px width folded, unless opened by hand."""
+        tracks_shown = self.stack.currentWidget() is self.table
+        narrow = self.width() < FOLD_BELOW
+        self.track_panel.setVisible(tracks_shown and (not narrow or self.panel_open))
+        self.panel_fold.setVisible(tracks_shown and narrow)
+        unfolded = self.track_panel.isVisibleTo(self)
+        self.panel_fold.setText("›" if unfolded else "‹")
+        words = "Fold the track panel" if unfolded else "Show the selected track: BPM, key and what mixes with it"
+        self.panel_fold.setToolTip(words)
+        self.panel_fold.setAccessibleName(words)
+
+    def toggle_panel(self):
+        self.panel_open = not self.track_panel.isVisibleTo(self)
+        self._place_panel()
+
+    def _update_panel(self, row: int | None):
+        track = self.tracks[row] if row is not None and row < len(self.tracks) else None
+        self.panel_track = track
+        self.track_panel.show_track(self.panel_view(row) if track is not None else None)
+
+    def panel_view(self, row: int) -> trackpanel.View:
+        """What the panel shows for the track in this row; the buttons as in its right-click menu."""
+        track = self.tracks[row]
+        values = self.row_values[row] if row < len(self.row_values) else None
+        values = values or self.bpm_key(track)
+        bpm, key = values or (None, "")
+        code, bpm_text = mix.key_text(key, "camelot"), index.format_bpm(bpm)
+        length = f"{track.duration // 60}:{track.duration % 60:02d}" if track.duration else ""
+        name = mix.key_text(key)
+        description = ", ".join([
+            f"Key {code} ({name})" if code else "Key not known",
+            f"{bpm_text} BPM" if bpm_text else "BPM not known",
+            f"{length} long" if length else "length not known",
+        ])
+        path = self.library.path(track.id)
+        genre = self.library.genre(path) if path else track.genre
+        actions = []
+        if track.available and not path and not self.is_busy(track):
+            actions.append(trackpanel.DOWNLOAD)
+        findable = bool(self.without_bpm([track]))
+        if findable:
+            actions.append(trackpanel.FIND)
+        actions += [trackpanel.SIMILAR, trackpanel.ADD]
+        if path:
+            actions += [trackpanel.GENRE, trackpanel.TAGS]
+        actions.append(trackpanel.YOUTUBE)
+        mixes, left_out, why = None, 0, ""
+        if self.fits_seed(values):
+            fits = [(r, mix.fits(values, other)) for r, other in enumerate(self.row_values) if r != row]
+            mixes = tuple(
+                trackpanel.Mix(r, self.tracks[r].title, index.format_bpm(self.row_values[r][0]),
+                               mix.key_text(self.row_values[r][1], "camelot"))
+                for r, fit in fits if fit
+            )
+            left_out = sum(fit is None for _, fit in fits)
+        elif any(t.id == track.id for t in self.to_analyse):
+            why = "BPM and key are being found. Then they show on the record, with what mixes with it."
+        elif findable:
+            why = "Once BPM and key are known, they show on the record, with the tracks here that mix with it."
+        elif not track.available:
+            why = "YouTube does not show this video, so its BPM and key cannot be found."
+        elif not values and (track.duration or 0) > ANALYSE_MAX:
+            why = "Longer than 20 minutes: a DJ set has no one BPM and key."
+        else:
+            why = "What mixes with it needs both BPM and key."
+        return trackpanel.View(
+            title=track.title, line=", ".join(filter(None, [track.channel, genre])),
+            code=code or "?", bpm=f"{bpm_text} BPM" if bpm_text else "BPM ?", length=length,
+            description=description, actions=tuple(actions), why=why, mixes=mixes, left_out=left_out,
+        )
+
+    def select_track_row(self, row: int):
+        """A mix in the panel was picked: select it in the list (shown, if a filter hid it)."""
+        if not 0 <= row < len(self.tracks):
+            return
+        if self.table.isRowHidden(row):
+            self.show_all()
+        self.table.selectRow(row)
+        self.table.scrollTo(self.table.model().index(row, TITLE))
 
     def cell_clicked(self, row, column):
         """A click on Download or Retry (status) or on Find (BPM)."""
@@ -2245,13 +2369,7 @@ class Window(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Download", self.download_selected)
         selected = [self.tracks[row] for row in rows]
-        add = menu.addMenu("Add to crate")
-        for name in self.crates:
-            if self.crates[name] is not self.crate:
-                add.addAction(name, lambda n=name: self.add_to_crate(n, selected))
-        if add.actions():
-            add.addSeparator()
-        add.addAction("New crate…", lambda: self.new_crate(tracks=selected))
+        self.fill_crate_menu(menu.addMenu("Add to crate"), selected)
         if self.crate is not None:
             menu.addAction("Remove from crate", self.remove_from_crate)
             menu.addAction("Move up", lambda: self.move_selected(-1))
@@ -2277,6 +2395,16 @@ class Window(QMainWindow):
             folder = QUrl.fromLocalFile(str(Path(path).parent))
             menu.addAction("Open folder", lambda: QDesktopServices.openUrl(folder))
         return menu
+
+    def fill_crate_menu(self, menu: QMenu, tracks: list[yt.Track]):
+        """Add to crate: the crates (not the open one) and "New crate…"."""
+        menu.clear()
+        for name in self.crates:
+            if self.crates[name] is not self.crate:
+                menu.addAction(name, lambda n=name: self.add_to_crate(n, tracks))
+        if menu.actions():
+            menu.addSeparator()
+        menu.addAction("New crate…", lambda: self.new_crate(tracks=tracks))
 
     # ---- genre tags ----------------------------------------------------------
 
