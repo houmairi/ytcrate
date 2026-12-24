@@ -34,6 +34,9 @@ RAISED_HOVER = "#523b2f"
 HONEY_HOVER = "#eab66e"
 ALTERNATE = "#281c16"
 DISABLED = "#8d705d"  # switched-off text (needs no contrast, WCAG 1.4.3)
+CREAM_HOVER = "#f9efdc"  # buttons on a title block, under the mouse
+FOG_HOVER = "#c0dbdf"
+DARK_HOVER = "#3a2a21"
 
 # Edges, in pixels
 PANEL_RADIUS = 14
@@ -47,13 +50,16 @@ SMALL_FONT_SIZE = 13  # table header, small buttons
 BUTTON_HEIGHT = 38  # buttons and fields
 HEADER_HEIGHT = 32  # table header
 FOCUS = 2  # the ring around what has the keyboard focus
+TITLE_SIZE, COMPACT_TITLE_SIZE = 60, 30  # the name in a title block, normal and one line
 
 # Text on ground: every pair is checked for a contrast of at least 4.5:1 (tests/test_theme.py)
 TEXT_PAIRS = [
     (fg, bg) for fg in (INK, MUTED, HONEY, ERROR) for bg in (SHELL, PANEL, RAISED, RAISED_HOVER, ALTERNATE)
-] + [(DARK, bg) for bg in (HONEY, HONEY_HOVER, FOG, CREAM)]
+] + [(DARK, bg) for bg in (HONEY, HONEY_HOVER, FOG, FOG_HOVER, CREAM, CREAM_HOVER)] + [
+    (INK, bg) for bg in (DARK, DARK_HOVER)  # the main button on a title block
+]
 
-MAIN, OUTLINE = "main", "outline"  # button kinds (kind())
+MAIN, OUTLINE, TAB = "main", "outline", "tab"  # button kinds (kind())
 # Jost 3.7 from github.com/indestructible-type/Jost (fonts/ttf at commit 35f141c), OFL.txt beside it
 FONTS = Path(__file__).resolve().parent / "assets" / "fonts"
 FONT_FILES = ["Jost-400-Book.ttf", "Jost-500-Medium.ttf", "Jost-600-Semi.ttf", "Jost-700-Bold.ttf"]
@@ -213,6 +219,34 @@ QProgressBar::chunk {{ background: {HONEY}; border-radius: {BUTTON_RADIUS - 1}px
 QStatusBar {{ background: {SHELL}; color: {MUTED}; border-top: 1px solid {LINE}; }}
 QStatusBar::item {{ border: 0; }}
 QStatusBar QLabel {{ color: {MUTED}; padding: 0 6px; }}
+
+QLabel#logo {{ font-size: 28px; font-weight: 500; padding: 0 8px 0 10px; }}
+QPushButton[kind="{TAB}"] {{ background: transparent; color: {MUTED}; border-color: {SHELL}; padding: 0 14px; }}
+QPushButton[kind="{TAB}"]:hover {{ background: {PANEL}; color: {INK}; border-color: {PANEL}; }}
+QPushButton[kind="{TAB}"]:checked {{ background: {RAISED}; color: {INK}; border-color: {RAISED}; }}
+QPushButton[kind="{TAB}"]:focus {{ border-color: {INK}; }}
+QListWidget#shelf, QListWidget#shelf:focus {{ background: transparent; border: 0; padding: 0; }}
+QListWidget#shelf::item, QListWidget#shelf::item:hover, QListWidget#shelf::item:selected {{
+    background: transparent; padding: 0;
+}}
+QFrame#panel {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}
+QStatusBar#foot {{ background: transparent; border: 0; padding: 0 14px 4px; }}
+QFrame#titleBlock {{ border-top-left-radius: {PANEL_RADIUS}px; border-top-right-radius: {PANEL_RADIUS}px; }}
+QFrame#titleBlock[place="fog"] {{ background: {FOG}; }}
+QFrame#titleBlock[place="honey"] {{ background: {HONEY}; }}
+QFrame#titleBlock[place="cream"] {{ background: {CREAM}; }}
+QFrame#titleBlock QLabel {{ color: {DARK}; }}
+QLabel#titleName {{ font-size: {TITLE_SIZE}px; font-weight: 500; }}
+QFrame#titleBlock[compact="true"] QLabel#titleName {{ font-size: {COMPACT_TITLE_SIZE}px; }}
+QLabel#titleLine {{ font-weight: 600; }}
+QFrame#titleBlock QPushButton {{ background: {CREAM}; color: {DARK}; border-color: {CREAM}; padding: 0 18px; }}
+QFrame#titleBlock QPushButton:hover {{ background: {CREAM_HOVER}; border-color: {CREAM_HOVER}; }}
+QFrame#titleBlock[place="cream"] QPushButton {{ background: {FOG}; border-color: {FOG}; }}
+QFrame#titleBlock[place="cream"] QPushButton:hover {{ background: {FOG_HOVER}; border-color: {FOG_HOVER}; }}
+QFrame#titleBlock QPushButton:focus {{ border-color: {DARK}; }}
+QFrame#titleBlock QPushButton[kind="{MAIN}"] {{ background: {DARK}; color: {INK}; border-color: {DARK}; }}
+QFrame#titleBlock QPushButton[kind="{MAIN}"]:hover {{ background: {DARK_HOVER}; border-color: {DARK_HOVER}; }}
+QFrame#titleBlock QPushButton[kind="{MAIN}"]:focus {{ border-color: {CREAM}; }}
 """
 
 
