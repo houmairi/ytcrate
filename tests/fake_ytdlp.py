@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for yt-dlp: fails with the messages in $FAKE_ERRORS first, then works.
 
-Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A channel's
+Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A playlist search
+finds 25 playlists, none for "Nothing…", and fails for "Broken…". A channel's
 playlists page (…/@handle/playlists) lists 2 playlists "<handle> 1", "<handle> 2".
 Playlists come with thumbnails whose addresses tests/fake_thumbs.py knows.
 Downloads are real files (tests/audio.py) of the format asked for, with the title and
@@ -29,7 +30,11 @@ if "-O" in args:  # playlist track counts; "PLbroken…" fails
     sys.exit()
 if "-J" in args:
     entries = []
-    if "search_query=" in urls[0]:  # playlist search: 25 playlists, one broken
+    if "search_query=Nothing" in urls[0]:  # a genre without playlists
+        entries = []
+    elif "search_query=Broken" in urls[0]:
+        sys.exit("ERROR: [youtube:search] Unable to download webpage: HTTP Error 429: Too Many Requests")
+    elif "search_query=" in urls[0]:  # playlist search: 25 playlists, one broken
         entries = [
             {"_type": "url", "id": pid, "url": f"https://www.youtube.com/playlist?list={pid}",
              "title": f"Mix {n}", "channel": "Curator",
@@ -39,7 +44,7 @@ if "-J" in args:
     elif urls[0].endswith("/playlists"):  # a channel's own playlists
         handle = urls[0].split("/")[-2]
         entries = [
-            {"_type": "url", "id": f"PL{handle}{n}", "url": f"https://www.youtube.com/playlist?list=PL{handle}{n}",
+            {"_type": "url", "id": f"PL{handle[1:]}{n}", "url": f"https://www.youtube.com/playlist?list=PL{handle[1:]}{n}",
              "title": f"{handle} {n}",
              # the first one's picture loads (tests/fake_thumbs.py), the second one's fails
              "thumbnails": [{"url": f"https://i.ytimg.com/pl_c/{'good' if n == 1 else 'lost'}{handle}/a.jpg",

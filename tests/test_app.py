@@ -165,9 +165,8 @@ def test_genre_playlists_download_to_followed_without_archive(window):
     window.wait(lambda: window.genre_playlists and not window.count_processes)
     assert window.stack.currentWidget() is window.genre_page
     assert heading(window) == "Deep House 2026 | 25 playlists from other channels"
-    assert window.results.rowCount() == 25
-    assert window.results.item(0, 1).text() == "Curator"
-    assert [window.results.item(row, 2).text() for row in (0, 24)] == ["5", "?"]
+    assert window.results.count() == 25 and window.results.item(0).text() == "Mix 0"
+    assert [window.results.line(row) for row in (0, 24)] == ["Curator, 5 tracks", "Curator, ? tracks"]
 
     window.open_genre_playlist(0)
     assert heading(window) == "Mix 0 | Loading …"
@@ -183,7 +182,7 @@ def test_genre_playlists_download_to_followed_without_archive(window):
 
     window.back.click()  # "← Playlists"
     assert window.stack.currentWidget() is window.genre_page and not window.back.isVisibleTo(window)
-    assert window.results.rowCount() == 25 and window.place == "genres"
+    assert window.results.count() == 25 and window.place == "genres"
     assert not window.missing.isVisibleTo(window)
 
 
@@ -294,7 +293,7 @@ def test_fresh_start_asks_no_channel_until_one_is_set(window, tmp_path):
     window.wait(lambda: window.playlists_process is None)
     assert own_texts(window) == ["@Someone 1", "@Someone 2"]
     assert heading(window) == "My playlists | 2 playlists on @Someone"
-    assert calls(tmp_path)[-1][-2:] == ["--", "https://www.youtube.com/@Someone/playlists"]
+    assert ["--", "https://www.youtube.com/@Someone/playlists"] in [args[-2:] for args in calls(tmp_path)]
 
     window.set_channel("@Other")  # changing it reloads My playlists
     window.wait(lambda: window.playlists_process is None)
@@ -1357,15 +1356,24 @@ def test_users_own_ytdlp_gets_a_hint(window, monkeypatch):
     assert "yt-dlp -U" in window.statusBar().currentMessage()
 
 
+COVER = 24  # pixels
+
+
 def icon_colour(item) -> str:
-    """The colour in the middle of a list item's cover."""
-    image = item.icon().pixmap(app_module.COVER_ICON).toImage()
+    """The colour in the middle of a shelf item's cover."""
+    image = item.icon().pixmap(COVER).toImage()
+    return image.pixelColor(image.width() // 2, image.height() // 2).name()
+
+
+def sleeve_colour(sleeves, row) -> str:
+    """The colour in the middle of the cover a sleeve shows."""
+    image = sleeves.cover_of(sleeves.item(row).data(app_module.PLAYLIST), COVER).toImage()
     return image.pixelColor(image.width() // 2, image.height() // 2).name()
 
 
 def drawing_colour(playlist) -> str:
     from ytcrate import covers
-    image = covers.drawing_image(covers.drawing_for(playlist.id), app_module.COVER_ICON)
+    image = covers.drawing_image(covers.drawing_for(playlist.id), COVER)
     return image.pixelColor(image.width() // 2, image.height() // 2).name()
 
 
@@ -1373,15 +1381,15 @@ def test_playlists_show_thumbnails_loaded_in_the_background(window, tmp_path):
     from ytcrate import theme, thumbs
     window.set_channel("@Someone")
     window.wait(lambda: window.playlists_process is None)
-    good, lost = (window.own_list.item(row) for row in range(2))
-    playlists = [item.data(Qt.ItemDataRole.UserRole) for item in (good, lost)]
+    own = window.own_list
+    playlists = own.playlists()
     assert all(p.thumbnail.startswith("https://i.ytimg.com/") for p in playlists)
     # the list is there at once, with drawings; the thumbnails come later
     assert window.thumb_process is not None
-    assert [icon_colour(item) for item in (good, lost)] == [drawing_colour(p) for p in playlists]
+    assert [sleeve_colour(own, row) for row in range(2)] == [drawing_colour(p) for p in playlists]
     window.wait(lambda: window.thumb_process is None)
-    assert icon_colour(good) == theme.HONEY  # the middle of the thumbnail
-    assert icon_colour(lost) == drawing_colour(playlists[1])  # no internet for it: its drawing
+    assert sleeve_colour(own, 0) == theme.HONEY  # the middle of the thumbnail
+    assert sleeve_colour(own, 1) == drawing_colour(playlists[1])  # no internet for it: its drawing
     assert playlists[1].thumbnail in window.covers.failed
     folder = tmp_path / "data" / "covers"
     assert [f.name for f in folder.iterdir()] == [thumbs.file_name(playlists[0].thumbnail)]
@@ -1393,7 +1401,7 @@ def test_playlists_show_thumbnails_loaded_in_the_background(window, tmp_path):
     again = make_window(QApplication.instance(), tmp_path)  # kept after a restart
     try:
         again.wait(lambda: again.playlists_process is None)
-        assert icon_colour(again.own_list.item(0)) == theme.HONEY
+        assert sleeve_colour(again.own_list, 0) == theme.HONEY
     finally:
         again.close()
 
@@ -1404,23 +1412,23 @@ def test_genre_results_and_followed_playlists_show_thumbnails(window, tmp_path, 
     window.open_genre("House")
     window.wait(lambda: window.genre_playlists and not window.count_processes)
     window.wait(lambda: window.thumb_process is None)
-    assert {icon_colour(window.results.item(row, 0)) for row in range(25)} == {theme.HONEY}
+    assert {sleeve_colour(window.results, row) for row in range(25)} == {theme.HONEY}
     assert len(list((tmp_path / "data" / "covers").iterdir())) == 25
 
     window.follow(window.genre_playlists[3])
     assert window.followed_playlists()[0].thumbnail == window.genre_playlists[3].thumbnail
-    assert icon_colour(window.followed.item(0)) == theme.HONEY
+    assert sleeve_colour(window.followed, 0) == theme.HONEY
 
     # followed before ytcrate had covers: the picture comes when it is opened
     window.settings.setValue("followed", json.dumps(
         [{"url": "https://www.youtube.com/playlist?list=PLold", "title": "Old"}]))
     window.show_followed()
     old = window.followed.item(0)
-    assert icon_colour(old) == drawing_colour(old.data(Qt.ItemDataRole.UserRole))
+    assert sleeve_colour(window.followed, 0) == drawing_colour(old.data(app_module.PLAYLIST))
     window.open_followed(old)
     window.wait(lambda: window.tracks and window.thumb_process is None)
     assert window.followed_playlists()[0].thumbnail == "https://i.ytimg.com/pl_c/goodPLold/b.jpg"
-    assert icon_colour(window.followed.item(0)) == theme.HONEY
+    assert sleeve_colour(window.followed, 0) == theme.HONEY
 
 
 def test_a_helper_that_does_not_start_leaves_the_drawings(window, monkeypatch):
@@ -1428,8 +1436,7 @@ def test_a_helper_that_does_not_start_leaves_the_drawings(window, monkeypatch):
     window.set_channel("@Someone")
     window.wait(lambda: window.playlists_process is None and window.thumb_process is None)
     for row in range(2):
-        item = window.own_list.item(row)
-        assert icon_colour(item) == drawing_colour(item.data(Qt.ItemDataRole.UserRole))
+        assert sleeve_colour(window.own_list, row) == drawing_colour(window.own_list.playlists()[row])
     assert len(window.covers.failed) == 2  # not tried again and again
 
 
@@ -1441,7 +1448,7 @@ def test_crate_covers_stay_after_rename_and_restart(window, tmp_path):
     assert drawings == {"First": covers.DRAWINGS[0], "Empty": covers.DRAWINGS[1]}
     items = {window.shelf.item(r).text(): window.shelf.item(r) for r in range(2)}
     assert icon_colour(items["Empty"]) == theme.CREAM  # plain cream while empty
-    image = covers.drawing_image(covers.DRAWINGS[0], app_module.COVER_ICON)
+    image = covers.drawing_image(covers.DRAWINGS[0], COVER)
     assert icon_colour(items["First"]) == image.pixelColor(image.width() // 2, image.height() // 2).name()
 
     window.rename_crate("First", "Friday")
