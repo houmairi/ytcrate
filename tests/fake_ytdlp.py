@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for yt-dlp: fails with the messages in $FAKE_ERRORS first, then works.
 
-Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A playlist search
+Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder", none for "Nothing…",
+and fail for "Broken…". A playlist search
 finds 25 playlists, none for "Nothing…", and fails for "Broken…". A channel's
 playlists page (…/@handle/playlists) lists 2 playlists "<handle> 1", "<handle> 2".
 Playlists come with thumbnails whose addresses tests/fake_thumbs.py knows.
@@ -51,8 +52,12 @@ if "-J" in args:
                              "width": 480, "height": 480}]}
             for n in (1, 2)
         ]
-    elif urls[0].startswith("ytsearch"):  # a search: 5 videos
-        entries = [{"id": f"search{n:05d}", "title": f"Found {n}", "channel": "Finder"} for n in range(5)]
+    elif urls[0].startswith("ytsearch"):  # a search: 5 videos, none for "Nothing…", fails for "Broken…"
+        words = urls[0].split(":", 1)[1]
+        if words.startswith("Broken"):
+            sys.exit("ERROR: [youtube:search] Unable to download API page: HTTP Error 429: Too Many Requests")
+        if not words.startswith("Nothing"):
+            entries = [{"id": f"search{n:05d}", "title": f"Found {n}", "channel": "Finder"} for n in range(5)]
     elif "list=RD" in urls[0]:  # a mix: the seed, 12 by its artist, then 48 by others
         vid = urls[0].split("v=")[1][:11]
         if vid.startswith("broken"):

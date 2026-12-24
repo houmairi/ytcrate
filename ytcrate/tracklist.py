@@ -8,16 +8,21 @@ table knows (`TrackTable.filled`, rows)."""
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate
+from PySide6.QtWidgets import QLabel, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget
 
 from . import theme
 
-NUMBER, TITLE, CHANNEL, LENGTH, BPM, KEY, GENRE, STATUS = range(8)
-HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key", "Genre", "Status"]
-WIDTHS = {NUMBER: 46, CHANNEL: 196, LENGTH: 80, BPM: 80, KEY: 92, GENRE: 140, STATUS: 128}  # Title stretches
-RIGHT = (NUMBER, LENGTH, BPM)  # numbers are right-aligned
+NUMBER, TITLE, CHANNEL, LENGTH, BPM, KEY, GENRE, STATUS, ADD = range(9)
+HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key", "Genre", "Status", ""]
+WIDTHS = {NUMBER: 46, CHANNEL: 196, LENGTH: 80, BPM: 80, KEY: 92, GENRE: 140, STATUS: 128, ADD: 136}  # Title stretches
+RIGHT = (NUMBER, LENGTH, BPM, ADD)  # numbers are right-aligned, and the Add to crate button
 MUTED_COLUMNS = (NUMBER, CHANNEL, GENRE)
 ROW_HEIGHT = 37
+# Search results and track radios (issues/26-search-empty.md, design/search.png): taller rows,
+# no number, BPM, key or genre (the track panel shows those), an "Add to crate" button instead
+FOUND_ROW_HEIGHT = 48
+FOUND_HIDDEN = (NUMBER, BPM, KEY, GENRE)
+ADD_TEXT = "Add to crate"
 PAD = 10  # left and right in every cell
 
 KIND = Qt.ItemDataRole.UserRole + 1  # status: one of the kinds below; BPM: FIND or ""
@@ -27,12 +32,14 @@ READY, PROGRESS_KIND, WAITING, DOWNLOAD, FAILED, UNAVAILABLE = (
     "ready", "progress", "waiting", "download", "failed", "unavailable",
 )
 FIND = "find"  # BPM: missing and can be found
-CLICKABLE = {STATUS: (DOWNLOAD, FAILED), BPM: (FIND,)}  # cells that do something on a click
+ADD_KIND = "add"  # the Add to crate cell
+CLICKABLE = {STATUS: (DOWNLOAD, FAILED), BPM: (FIND,), ADD: (ADD_KIND,)}  # cells that do something on a click
 
 SIGN = 18  # status sign, px
 GAP = 8  # between sign and word
 CHIP_WIDTH, CHIP_HEIGHT = 42, 24  # at least
 FIND_HEIGHT = 24
+ADD_HEIGHT = 28
 
 
 def word_colour(kind: str) -> str:
@@ -58,7 +65,7 @@ class TrackDelegate(QStyledItemDelegate):
         return cell, bold, small
 
     def button_rect(self, rect: QRect, index) -> QRect | None:
-        """Where a click does something in this cell (Download, Retry, Find), else None."""
+        """Where a click does something in this cell (Download, Retry, Find, Add to crate), else None."""
         kind = index.data(KIND)
         if kind not in CLICKABLE.get(index.column(), ()):
             return None
@@ -67,6 +74,9 @@ class TrackDelegate(QStyledItemDelegate):
         if index.column() == BPM:
             width = round(QFontMetricsF(small).horizontalAdvance(index.data() or "")) + 18
             return QRect(inner.right() + 1 - width, inner.center().y() - FIND_HEIGHT // 2 + 1, width, FIND_HEIGHT)
+        if index.column() == ADD:
+            width = min(round(QFontMetricsF(small).horizontalAdvance(ADD_TEXT)) + 26, inner.width())
+            return QRect(inner.right() + 1 - width, inner.center().y() - ADD_HEIGHT // 2 + 1, width, ADD_HEIGHT)
         width = SIGN + GAP + round(QFontMetricsF(cell).horizontalAdvance(index.data() or ""))
         return QRect(inner.left() - 4, inner.center().y() - 13, min(width, inner.width()) + 8, 27)
 
@@ -92,6 +102,10 @@ class TrackDelegate(QStyledItemDelegate):
                 self.paint_chip(painter, inner, bold, text, index.row() in self.table.filled)
         elif column == BPM and index.data(KIND) == FIND:
             self.paint_find(painter, QRectF(self.button_rect(rect, index)), small, text)
+        elif column == ADD:
+            if index.data(KIND) == ADD_KIND:
+                small.setWeight(QFont.Weight.DemiBold)
+                self.paint_find(painter, QRectF(self.button_rect(rect, index)), small, ADD_TEXT)
         else:
             painter.setFont(bold if column == TITLE else cell)
             painter.setPen(QColor(theme.MUTED if column in MUTED_COLUMNS else theme.INK))
@@ -174,3 +188,46 @@ class TrackDelegate(QStyledItemDelegate):
         painter.setFont(font)
         painter.setPen(QColor(theme.INK))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+
+class ListNote(QWidget):
+    """Said in the list area while it has no rows: searching, nothing found, or an error with
+    "Try again" (issues/26-search-empty.md). Lies over the table's viewport."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.retry = None  # what "Try again" does
+        self.error = False
+        self.label = QLabel()
+        self.label.setObjectName("listNote")
+        self.label.setWordWrap(True)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.again = QPushButton("Try again")
+        theme.kind(self.again, theme.MAIN)
+        self.again.clicked.connect(lambda: self.retry and self.retry())
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(40, 40, 40, 40)
+        layout.setSpacing(16)
+        layout.addStretch(1)
+        layout.addWidget(self.label)
+        layout.addWidget(self.again, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(2)
+        self.hide()
+
+    def text(self) -> str:
+        return self.label.text() if self.isVisibleTo(self.parentWidget()) else ""
+
+    def set_note(self, text: str, retry=None):
+        """text "" hides it; with retry (a function) it is an error and offers "Try again"."""
+        self.retry = retry
+        self.error = retry is not None
+        self.label.setText(text)
+        self.label.setProperty("error", self.error)
+        self.label.style().unpolish(self.label)
+        self.label.style().polish(self.label)
+        self.again.setVisible(self.error)
+        self.setVisible(bool(text))
+        if text:
+            self.setGeometry(self.parentWidget().rect())
+            self.raise_()

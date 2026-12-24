@@ -25,6 +25,9 @@ NEW_CRATE = "New crate"
 
 
 def count_text(count: int) -> str:
+    """ "12 tracks"; an empty crate is "Empty" (design/empty-crate.png)."""
+    if not count:
+        return "Empty"
     return f"{count} track" if count == 1 else f"{count} tracks"
 
 
@@ -64,8 +67,8 @@ class ShelfDelegate(QStyledItemDelegate):
                              NEW_CRATE)
         else:
             is_open = crate == self.shelf.open_name
-            if is_open:
-                self.paint_record(painter, cover)
+            if is_open:  # an empty crate's record has a white label, as on unreleased pressings
+                self.paint_record(painter, cover, theme.HONEY if index.data(COUNT) else theme.WHITE)
             icon = index.data(Qt.ItemDataRole.DecorationRole)
             if icon is not None:
                 icon.paint(painter, cover)
@@ -97,7 +100,7 @@ class ShelfDelegate(QStyledItemDelegate):
         painter.restore()
 
     @staticmethod
-    def paint_record(painter: QPainter, cover: QRect):
+    def paint_record(painter: QPainter, cover: QRect, label=theme.HONEY):
         """A black record with grooves, right of the cover and mostly behind it."""
         side = cover.width()
         diameter = side * 102 / 112
@@ -113,7 +116,7 @@ class ShelfDelegate(QStyledItemDelegate):
             painter.drawEllipse(centre, groove, groove)
             groove -= max(2.5, radius / 14)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(theme.HONEY))
+        painter.setBrush(QColor(label))
         painter.drawEllipse(centre, radius * 0.32, radius * 0.32)
         painter.setBrush(QColor(theme.WAX))
         painter.drawEllipse(centre, 2, 2)
