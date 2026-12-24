@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
-from . import ytdlp_fetch
+from . import thumbs, ytdlp_fetch
 from .system import WINDOWS, no_window
 
 # Browsers yt-dlp can take cookies from (--cookies-from-browser), as shown in the menu
@@ -92,6 +92,7 @@ class Playlist:
     count: int | None = None  # tracks; None = not known (yet)
     followed: bool = False  # another channel's playlist: goes to Followed/
     genre: str = ""  # the genre it was found under, if any
+    thumbnail: str = ""  # its picture on YouTube's image servers, "" = none known (covers.py)
 
     @property
     def id(self) -> str:
@@ -99,13 +100,15 @@ class Playlist:
         return match[1] if match else self.url
 
     def to_dict(self) -> dict:
-        return {"url": self.url, "title": self.title, "channel": self.channel, "genre": self.genre}
+        data = {"url": self.url, "title": self.title, "channel": self.channel, "genre": self.genre}
+        return data | ({"thumbnail": self.thumbnail} if self.thumbnail else {})
 
     @classmethod
     def from_dict(cls, data: dict) -> "Playlist":
         return cls(
             str(data.get("title") or data["url"]), str(data["url"]),
             str(data.get("channel") or ""), followed=True, genre=str(data.get("genre") or ""),
+            thumbnail=thumbnail_url(data),
         )
 
 
@@ -297,16 +300,43 @@ def playlist_link(text: str) -> str | None:
     return f"https://www.youtube.com/playlist?list={match[1]}"
 
 
+THUMBNAIL_SIDE = 320  # pixels: the smallest picture whose short side has this many is taken
+
+
+def thumbnail_url(data: dict) -> str:
+    """The picture of a playlist from yt-dlp's "thumbnails" (or a saved "thumbnail"): the smallest
+    one big enough for a sleeve on a high-DPI screen, else the biggest. Only https addresses on
+    YouTube's image servers (thumbs.allowed); "" if there is none."""
+    if not isinstance(data, dict):
+        return ""
+    saved = data.get("thumbnail")
+    if isinstance(saved, str) and thumbs.allowed(saved):
+        return saved
+    found = []
+    for n, thumb in enumerate(data.get("thumbnails") or []):
+        url = thumb.get("url") if isinstance(thumb, dict) else None
+        if isinstance(url, str) and thumbs.allowed(url):
+            width, height = thumb.get("width"), thumb.get("height")
+            known = isinstance(width, int) and isinstance(height, int)
+            found.append((min(width, height) if known else 0, width * height if known else 0, n, url))
+    if not found:
+        return ""
+    big = [t for t in found if t[0] >= THUMBNAIL_SIDE]
+    # yt-dlp lists them from worst to best: without sizes the last one
+    return min(big)[3] if big else max(found, key=lambda t: (t[1], t[2]))[3]
+
+
 def parse_playlist_info(output: str, url: str) -> Playlist:
-    """Title and channel of a listed playlist (list_args output)."""
+    """Title, channel and picture of a listed playlist (list_args output)."""
     data = json.loads(output)
     channel = data.get("channel") or data.get("uploader") or ""
-    return Playlist(data.get("title") or data.get("id") or url, url, channel, followed=True)
+    title = data.get("title") or data.get("id") or url
+    return Playlist(title, url, channel, followed=True, thumbnail=thumbnail_url(data))
 
 
 def parse_playlists(output: str) -> list[Playlist]:
     entries = json.loads(output).get("entries") or []
-    return [Playlist(e.get("title") or e["id"], e["url"]) for e in entries]
+    return [Playlist(e.get("title") or e["id"], e["url"], thumbnail=thumbnail_url(e)) for e in entries]
 
 
 def genre_query(genre: str, extra: str = "") -> str:
@@ -331,7 +361,7 @@ def parse_genre_playlists(output: str) -> list[Playlist]:
         url = e.get("url") or ""
         title = e.get("title") or e.get("id") or url
         channel = e.get("channel") or e.get("uploader") or ""
-        playlist = Playlist(title, url, channel, followed=True)
+        playlist = Playlist(title, url, channel, followed=True, thumbnail=thumbnail_url(e))
         # Mixes (RD…) are endless radio lists, not curated playlists
         if "list=" not in url or playlist.id.startswith("RD") or playlist.id in seen:
             continue

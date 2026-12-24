@@ -29,6 +29,7 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "BULK_PAUSE_MS", 10)
     monkeypatch.setattr(app_module, "RETRY_PAUSE_MS", 10)
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "calls.jsonl"))
+    monkeypatch.setattr(app_module, "data_folder", tmp_path / "data")  # thumbnails go there
     music = tmp_path / "music"
     music.mkdir()
     window = make_window(qt, tmp_path)

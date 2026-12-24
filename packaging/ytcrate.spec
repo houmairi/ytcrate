@@ -17,7 +17,7 @@ version = ROOT / "build" / "version.txt"
 # The icon files come from packaging/make_icons.py (design/icon.svg); the window icon is in ytcrate/assets
 icon = ROOT / "packaging" / "ytcrate.ico"
 icns = ROOT / "packaging" / "ytcrate.icns"
-datas = [(str(licence_folder), "licenses"), (str(ROOT / "ytcrate" / "assets"), "ytcrate/assets")]  # assets: Jost (theme.py), window icon (app.window_icon)
+datas = [(str(licence_folder), "licenses"), (str(ROOT / "ytcrate" / "assets"), "ytcrate/assets")]  # assets: Jost (theme.py), window icon (app.window_icon), cover drawings (covers.py)
 datas += [(str(version), ".")] if version.is_file() else []
 
 a = Analysis(
@@ -27,7 +27,7 @@ a = Analysis(
     binaries=[(str(f), "ffmpeg") for f in sorted(ffmpeg.iterdir())],
     datas=datas,
     # the helpers run through __main__.run, imported only when asked for
-    hiddenimports=["ytcrate.app", "ytcrate.analyse", "ytcrate.ytdlp_fetch", "ytcrate.release", "certifi"],
+    hiddenimports=["ytcrate.app", "ytcrate.analyse", "ytcrate.ytdlp_fetch", "ytcrate.thumbs", "ytcrate.release", "certifi"],
     excludes=["tkinter", "unittest", "pydoc", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick"],
     noarchive=False,
 )

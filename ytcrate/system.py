@@ -2,7 +2,7 @@
 
 From a git checkout ytcrate runs its helpers as `python -m ytcrate.<module>`. The app built by
 PyInstaller has no Python to run modules with: it runs itself with an option instead
-(`ytcrate --analyse …`, `ytcrate --fetch-ytdlp …`, see __main__.py). It also brings its own
+(`ytcrate --analyse …`, `ytcrate --fetch-ytdlp …`, `ytcrate --fetch-thumbs …`, see __main__.py). It also brings its own
 ffmpeg, which goes first on PATH so that yt-dlp and the analysis find it.
 """
 
@@ -15,7 +15,7 @@ from pathlib import Path
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 # The options the frozen app runs its helpers with, and the modules they stand for
-HELPERS = {"analyse": "--analyse", "ytdlp_fetch": "--fetch-ytdlp", "release": "--update"}
+HELPERS = {"analyse": "--analyse", "ytdlp_fetch": "--fetch-ytdlp", "release": "--update", "thumbs": "--fetch-thumbs"}
 VERSION_FILE = "version.txt"  # in the frozen app's bundle: the release it is (the build writes it)
 
 
