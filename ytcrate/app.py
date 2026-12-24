@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, rekordbox, release, system, update, yt, ytdlp_fetch
+from . import crates, index, mix, mixxx_sync, rekordbox, release, system, theme, update, yt, ytdlp_fetch
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
@@ -36,7 +36,7 @@ ANALYSE_MAX = 20 * 60  # seconds; longer ones are DJ sets, without one BPM and k
 STATUS, TITLE, CHANNEL, LENGTH, BPM, KEY, GENRE = range(7)
 HEADERS = ["", "Title", "Channel", "Length", "BPM", "Key", "Genre"]
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
-GREEN, RED, GREY = QColor("#3fa45b"), QColor("#d0503f"), QColor("#8a8a8a")
+GREEN, RED, GREY = QColor(theme.HONEY), QColor(theme.ERROR), QColor(theme.MUTED)  # ready, failed, unavailable
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
@@ -268,6 +268,7 @@ class YtdlpDialog(QDialog):
         self.text.setMinimumWidth(460)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
         self.bar.hide()
         self.error = QLabel()
         self.error.setWordWrap(True)
@@ -400,7 +401,7 @@ class Window(QMainWindow):
         self.search = QLineEdit(placeholderText="Search YouTube, paste a link or a file, then Enter")
         self.search.setClearButtonEnabled(True)
         self.search.returnPressed.connect(self.run_search)
-        self.missing = QPushButton("Download missing")
+        self.missing = theme.kind(QPushButton("Download missing"), theme.MAIN)
         self.missing.clicked.connect(self.download_missing)
 
         bar = QToolBar(movable=False)
@@ -500,7 +501,7 @@ class Window(QMainWindow):
         self.crate_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.crate_list.customContextMenuRequested.connect(self.crate_menu)
         self.crate_list.setToolTip("Drop tracks on a crate to add them")
-        self.new_crate_button = QPushButton("New crate")
+        self.new_crate_button = theme.kind(QPushButton("New crate"), theme.OUTLINE)
         self.new_crate_button.clicked.connect(lambda: self.new_crate(open_it=True))
 
         self.genres = QListWidget()
@@ -567,10 +568,10 @@ class Window(QMainWindow):
             self.table.addAction(action)
 
         self.heading = QLabel("Pick a playlist or a genre, or search")
-        self.back = QPushButton("← Playlists")
+        self.back = theme.kind(QPushButton("← Playlists"), theme.OUTLINE)
         self.back.clicked.connect(self.back_to_genre)
         self.back.hide()
-        self.follow_button = QPushButton("Follow")
+        self.follow_button = theme.kind(QPushButton("Follow"), theme.OUTLINE)
         self.follow_button.setToolTip("Keep this playlist in the sidebar under Followed")
         self.follow_button.clicked.connect(lambda: self.toggle_follow(self.current))
         self.follow_button.hide()
@@ -579,10 +580,10 @@ class Window(QMainWindow):
         head.addWidget(self.heading, 1)
         head.addWidget(self.follow_button)
         self.mix_label = QLabel()
-        self.mix_find = QPushButton()
+        self.mix_find = theme.kind(QPushButton(), theme.OUTLINE)
         self.mix_find.setToolTip("Find BPM and key of the tracks left out; they show up if they fit")
         self.mix_find.clicked.connect(lambda: self.analyse(self.mix_left_out))
-        self.mix_all = QPushButton("Show all")
+        self.mix_all = theme.kind(QPushButton("Show all"), theme.OUTLINE)
         self.mix_all.clicked.connect(self.show_all)
         self.mix_bar = QWidget()
         mix_row = QHBoxLayout(self.mix_bar)
@@ -614,7 +615,7 @@ class Window(QMainWindow):
         self.mixxx_timer.timeout.connect(self.sync_dj)
         self.rekordbox_label = QLabel()
         self.statusBar().addPermanentWidget(self.rekordbox_label)
-        self.restart_button = QPushButton("Updated: restart")
+        self.restart_button = theme.kind(QPushButton("Updated: restart"), theme.MAIN)
         self.restart_button.clicked.connect(self.restart_updated)
         self.restart_button.hide()
         self.statusBar().addPermanentWidget(self.restart_button)
@@ -2239,6 +2240,7 @@ def main(args: list[str] | None = None):
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ytcrate")
     app.setDesktopFileName("ytcrate")
+    theme.apply(app)
     settings = QSettings("ytcrate", "ytcrate")
     if not legal_notice(settings):
         sys.exit(0)

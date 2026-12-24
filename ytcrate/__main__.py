@@ -13,17 +13,22 @@ from ytcrate import system
 
 
 def self_check() -> int:
-    """For the build: Qt starts and finds a platform, the app brings its ffmpeg (prints what it found)."""
+    """For the build: Qt starts and finds a platform, the app brings its ffmpeg and Jost (prints what it found)."""
     import shutil
 
     system.setup_path()
     from PySide6.QtWidgets import QApplication
 
     import ytcrate.app  # noqa: F401 (everything the window needs is inside)
+    from ytcrate import theme
 
     qt = QApplication(sys.argv[:1])
     ffmpeg, bundle = shutil.which("ffmpeg"), system.bundle()
-    print(f"platform {qt.platformName()}, ffmpeg {ffmpeg}, ffprobe {shutil.which('ffprobe')}", flush=True)
+    font = theme.load_fonts()
+    print(f"platform {qt.platformName()}, ffmpeg {ffmpeg}, ffprobe {shutil.which('ffprobe')}, font {font}", flush=True)
+    if font is None:
+        print(f"Jost did not load from {theme.FONTS}", file=sys.stderr)
+        return 1
     if bundle is not None and not (ffmpeg and Path(ffmpeg).parent == bundle / "ffmpeg"):
         print("ffmpeg is not the app's own", file=sys.stderr)
         return 1

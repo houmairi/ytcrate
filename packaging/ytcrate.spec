@@ -14,7 +14,8 @@ if not ffmpeg.is_dir():
 licence_folder = licences.collect(ROOT / "build" / "licenses", ROOT / "build" / "ffmpeg-licence")
 # The release this build becomes (written by the workflow); without it the app does not update itself
 version = ROOT / "build" / "version.txt"
-datas = [(str(licence_folder), "licenses")] + ([(str(version), ".")] if version.is_file() else [])
+datas = [(str(licence_folder), "licenses"), (str(ROOT / "ytcrate" / "assets"), "ytcrate/assets")]  # assets: Jost (theme.py)
+datas += [(str(version), ".")] if version.is_file() else []
 
 a = Analysis(
     [str(ROOT / "packaging" / "ytcrate_main.py")],
