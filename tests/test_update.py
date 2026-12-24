@@ -1,10 +1,12 @@
 import subprocess
 import sys
+import time
 
 import pytest
+from PySide6.QtWidgets import QApplication
 
 from test_app import window  # noqa: F401 (fixture)
-from ytcrate import update
+from ytcrate import update, yt
 
 
 def git(folder, *args):
@@ -137,6 +139,70 @@ def test_window_offers_a_restart_after_an_update(window, monkeypatch):
     window.running.clear()
     window.restart_updated()
     assert window.restart
+
+
+def test_window_asks_to_restart_once_per_update(window, monkeypatch):
+    asked = []
+    window.ask_restart = lambda message: asked.append(message) or answers.pop(0)
+    answers = [False]
+    answer(monkeypatch, update.UPDATED, "third\nsecond")
+    check(window, quiet=True)
+    assert asked == ["third\nsecond"] and not window.restart  # "Later"
+    assert not window.restart_button.isHidden()  # the button stays for later
+
+    check(window, quiet=True)  # the downloaded app reports the installed version on every check
+    assert asked == ["third\nsecond"]  # "Later" is not asked again every 6 hours
+    answers = [False]
+    check(window, quiet=False)  # "Check for updates now" asks again
+    assert len(asked) == 2 and not window.restart
+
+    answers = [True]
+    answer(monkeypatch, update.UPDATED, "fourth")  # a newer one asks
+    check(window, quiet=True)
+    assert asked[-1] == "fourth" and window.restart  # "Restart now"
+
+
+def test_restart_is_asked_for_when_downloads_and_analyses_are_done(window, monkeypatch):
+    asked = []
+    window.ask_restart = lambda message: asked.append(message) or True
+    window.restart_timer.setInterval(10)
+    window.queue.append(yt.Track(id="x", title="x"))  # a download waits when the update comes
+    window.to_analyse.append(yt.Track(id="y", title="y"))  # and an analysis runs
+    answer(monkeypatch, update.UPDATED, "new")
+    window.check_updates(quiet=True)
+    until(lambda: window.update_process is None)
+    assert "when downloads and analyses are done" in window.statusBar().currentMessage()
+    window.queue.clear()
+    end = time.time() + 0.1  # several looks of the timer
+    until(lambda: time.time() > end)
+    assert asked == [] and not window.restart  # the analysis still runs
+    window.to_analyse.clear()
+    until(lambda: asked)
+    assert asked == ["new"] and window.restart
+
+
+def test_restart_is_not_asked_over_another_dialog(window, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+    asked = []
+    window.ask_restart = lambda message: asked.append(message) or False
+    window.restart_timer.setInterval(10)
+    dialog = QDialog(window)
+    dialog.setModal(True)
+    dialog.show()
+    window.offer_restart("new")
+    assert asked == []
+    dialog.close()
+    until(lambda: asked)
+    assert asked == ["new"]
+
+
+def until(condition):
+    """window.wait() also waits for the downloads"""
+    qt, end = QApplication.instance(), time.time() + 20
+    while not condition():
+        assert time.time() < end
+        qt.processEvents()
+        time.sleep(0.005)
 
 
 def test_background_check_only_reports_updates(window, monkeypatch):

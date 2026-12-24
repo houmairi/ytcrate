@@ -59,6 +59,7 @@ def make_window(qt, tmp_path):
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     window = app_module.Window(tmp_path / "music", settings, tmp_path / "mixxxdb.sqlite")
     window.wait = lambda until=None: _wait(qt, window, until)
+    window.ask_restart = lambda message: False  # "Later": no dialog in a test
     return window
 
 

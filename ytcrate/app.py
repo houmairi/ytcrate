@@ -60,6 +60,7 @@ RED = QColor(theme.ERROR)  # errors
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
+RESTART_ASK_MS = 1000  # an update waiting to ask for a restart looks this often whether ytcrate is free
 YTDLP_RECHECK_S = 60 * 60  # after a download failed like an old yt-dlp: look for a new one at most this often
 YTDLP_RELEASES = ytdlp_fetch.RELEASES
 YTDLP_WAIT_MS = 30 * 1000  # Windows: downloads are running, look for a new yt-dlp again after this
@@ -362,6 +363,8 @@ class Window(QMainWindow):
         self.ytdlp_update: QProcess | None = None
         self.ytdlp_update_at = -YTDLP_RECHECK_S  # time.monotonic() of the last look after a failure
         self.restart = False  # main() starts ytcrate again after the window has closed
+        self.restart_asked = ""  # an installed update that waits for a free moment to ask for a restart
+        self.restart_offered = ""  # the update already asked about: background checks don't ask again
         self.go_back = False  # main() puts the previous version in place (Windows, macOS)
         self.paused = False  # between two bulk downloads
         self.to_analyse: deque[yt.Track] = deque()  # BPM and key wanted; the first one is running
@@ -668,6 +671,8 @@ class Window(QMainWindow):
         self.foot.addPermanentWidget(self.restart_button)
         self.update_timer = QTimer(self, interval=UPDATE_MS)
         self.update_timer.timeout.connect(self.auto_check)
+        self.restart_timer = QTimer(self, interval=RESTART_ASK_MS, singleShot=True)
+        self.restart_timer.timeout.connect(self._ask_when_free)
 
         # ---- the track panel: the selected track as a record, and what mixes with it
         self.track_panel = TrackPanel()
@@ -936,6 +941,7 @@ class Window(QMainWindow):
             if status == update.UPDATED:
                 self._updated(message)
                 self._show_back_action()
+                self.offer_restart(message, again=not process.property("quiet"))
             elif status == update.HELD or not process.property("quiet"):
                 self.statusBar().showMessage(message)
             process.deleteLater()
@@ -951,9 +957,49 @@ class Window(QMainWindow):
         program, *args = self.update_command(quiet)
         process.start(program, args)
 
+    def busy(self) -> bool:
+        """Downloads or BPM/key analyses running or waiting: a restart would cut them short."""
+        return bool(self.running or self.queue or self.to_analyse)
+
+    def offer_restart(self, message: str, again: bool = False):
+        """Ask whether to restart into the update now, once per update ("Check for updates now":
+        again). While ytcrate is busy, during the first start or with another dialog open, it
+        asks when that is over. "Later" leaves the "Updated: restart" button in the foot line."""
+        if message == self.restart_offered and not again:
+            return
+        self.restart_offered = self.restart_asked = message
+        if self.busy():
+            self.statusBar().showMessage("Update installed: ytcrate asks to restart when downloads and analyses are done")
+        self._ask_when_free()
+
+    def _ask_when_free(self):
+        message = self.restart_asked
+        if not message:
+            return
+        if self.busy() or self.first_start_shown() or QApplication.activeModalWidget() is not None:
+            self.restart_timer.start()  # comes back here
+            return
+        self.restart_timer.stop()
+        self.restart_asked = ""
+        if self.ask_restart(message):
+            self.restart_updated()
+
+    def ask_restart(self, message: str) -> bool:
+        box = QMessageBox(
+            QMessageBox.Icon.Question, "ytcrate",
+            "A new version of ytcrate is installed. Restart now to use it?", parent=self,
+        )
+        box.setInformativeText("Your crates, downloads and settings stay as they are.")
+        box.setDetailedText(f"New in this version:\n{message}")
+        now = box.addButton("Restart now", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(now)
+        box.exec()
+        return box.clickedButton() is now
+
     def restart_updated(self):
-        if self.running or self.queue:
-            self.statusBar().showMessage("Downloads are still running, restart when they are done")
+        if self.busy():
+            self.statusBar().showMessage("Downloads or analyses are still running, restart when they are done")
             return
         self.restart = True
         self.close()
@@ -2802,6 +2848,7 @@ class Window(QMainWindow):
         self.queue.clear()
         self.to_analyse.clear()
         self.update_timer.stop()
+        self.restart_timer.stop()
         processes = [
             *self.running.values(), self.listing, self.playlists_process,
             self.genre_process, *self.count_processes, *self.radio_processes,
