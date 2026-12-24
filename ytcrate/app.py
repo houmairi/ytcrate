@@ -362,6 +362,7 @@ class Window(QMainWindow):
         self.ytdlp_update: QProcess | None = None
         self.ytdlp_update_at = -YTDLP_RECHECK_S  # time.monotonic() of the last look after a failure
         self.restart = False  # main() starts ytcrate again after the window has closed
+        self.restart_asked = ""  # an update waits for the downloads to end before it asks for a restart
         self.go_back = False  # main() puts the previous version in place (Windows, macOS)
         self.paused = False  # between two bulk downloads
         self.to_analyse: deque[yt.Track] = deque()  # BPM and key wanted; the first one is running
@@ -936,6 +937,7 @@ class Window(QMainWindow):
             if status == update.UPDATED:
                 self._updated(message)
                 self._show_back_action()
+                self.offer_restart(message)
             elif status == update.HELD or not process.property("quiet"):
                 self.statusBar().showMessage(message)
             process.deleteLater()
@@ -950,6 +952,33 @@ class Window(QMainWindow):
         process.setWorkingDirectory(str(update.ROOT))
         program, *args = self.update_command(quiet)
         process.start(program, args)
+
+    def offer_restart(self, message: str):
+        """Ask whether to restart into the update now; while downloads run, ask once they are done.
+        "Later" leaves the "Updated: restart" button in the foot line."""
+        if self.first_start_shown():  # asked once the first start is done
+            self.restart_asked = message
+            return
+        if self.running or self.queue:
+            self.restart_asked = message
+            self.statusBar().showMessage("Update installed: ytcrate asks to restart when the downloads are done")
+            return
+        self.restart_asked = ""
+        if self.ask_restart(message):
+            self.restart_updated()
+
+    def ask_restart(self, message: str) -> bool:
+        box = QMessageBox(
+            QMessageBox.Icon.Question, "ytcrate",
+            "A new version of ytcrate is installed. Restart now to use it?", parent=self,
+        )
+        box.setInformativeText("Your crates, downloads and settings stay as they are.")
+        box.setDetailedText(f"New in this version:\n{message}")
+        now = box.addButton("Restart now", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(now)
+        box.exec()
+        return box.clickedButton() is now
 
     def restart_updated(self):
         if self.running or self.queue:
@@ -1142,6 +1171,8 @@ class Window(QMainWindow):
         elif yt.js_runtime() is None:
             self.statusBar().showMessage(NO_JS_RUNTIME)
         self.search.setFocus()
+        if self.restart_asked:  # an update came during the first start
+            QTimer.singleShot(0, lambda: self.restart_asked and self.offer_restart(self.restart_asked))
 
     def setup_ytdlp(self, missing: bool = True) -> bool:
         """The yt-dlp setup dialog; True if yt-dlp was installed."""
@@ -2649,7 +2680,7 @@ class Window(QMainWindow):
         self.queue.clear()
         while len(self.to_analyse) > 1:  # the first one is running
             self.to_analyse.pop()
-        self.refresh()
+        self._next()  # nothing left to start; a restart that waited for the downloads may ask now
 
     def _next(self):
         while self.queue and len(self.running) < PARALLEL and not self.paused:
@@ -2658,6 +2689,8 @@ class Window(QMainWindow):
                 self.paused = True
                 QTimer.singleShot(BULK_PAUSE_MS, self._resume)
         self.refresh()
+        if self.restart_asked and not (self.running or self.queue):
+            QTimer.singleShot(0, lambda: self.restart_asked and self.offer_restart(self.restart_asked))
 
     def _resume(self):
         self.paused = False

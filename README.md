@@ -278,8 +278,9 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   SHA-256 and starts it once with `--self-test`; only if that works is it
   installed: on Linux the AppImage file is replaced; on Windows and macOS the new
   copy waits in ytcrate's data folder and takes the old one's place when ytcrate
-  quits. "Updated: restart" at the bottom right starts the new version,
-  otherwise the next start does. The version before is kept: Options → "Go back
+  quits. Then ytcrate asks whether to restart now (while downloads run, once
+  they are done); "Later" leaves "Updated: restart" at the bottom right, and
+  otherwise the next start runs the new version. The version before is kept: Options → "Go back
   to the previous version" (automatic updates then leave out the version you
   went back from; "Check for updates now" installs it). Options: "Update
   automatically" (on by default) and "Check for updates now". Not updated: the
@@ -288,8 +289,7 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   is in About ytcrate.
 - **Updates of the git checkout:** ytcrate runs from this git checkout. At start and every 6 hours it
   fetches `main` from GitHub in the background and installs what is new (a
-  fast-forward); "Updated: restart" at the bottom right starts the new version,
-  otherwise the next start does. Before installing, the new version is tried in
+  fast-forward) and asks whether to restart now, like the downloaded app. Before installing, the new version is tried in
   a temporary folder; if it does not start here (e.g. a package is missing), the
   old one stays. Nothing is installed while the checkout is on another branch or
   has changed files or own commits; the foot line says so. Options: "Update
