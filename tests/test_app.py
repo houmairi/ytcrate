@@ -81,8 +81,17 @@ def calls(tmp_path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
-def sidebar_texts(window):
-    return [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
+def own_texts(window):
+    """My playlists; without a channel the hint that says so (it has a button to set one)."""
+    if window.no_channel.isVisibleTo(window.own_page):
+        assert not window.own_list.isVisibleTo(window.own_page) and window.own_list.count() == 0
+        return [app_module.NO_CHANNEL]
+    return [window.own_list.item(row).text() for row in range(window.own_list.count())]
+
+
+def heading(window):
+    """The title block: its name, then its line."""
+    return f"{window.title.name_text()} | {window.title.line.text()}"
 
 
 def tracks(n, playlist="p"):
@@ -151,35 +160,40 @@ def test_missing_yt_dlp_is_reported(window, monkeypatch):
 def test_genre_playlists_download_to_followed_without_archive(window):
     window.extra_field.setText(" 2026 ")
     window.open_genre("Deep House")
-    assert window.heading.text() == "Genre: Deep House 2026 …"
+    assert heading(window) == "Deep House 2026 | Looking for playlists …"
+    assert window.place == "genres" and window.title.colour == "honey"
     window.wait(lambda: window.genre_playlists and not window.count_processes)
-    assert window.stack.currentWidget() is window.results
+    assert window.stack.currentWidget() is window.genre_page
+    assert heading(window) == "Deep House 2026 | 25 playlists from other channels"
     assert window.results.rowCount() == 25
     assert window.results.item(0, 1).text() == "Curator"
     assert [window.results.item(row, 2).text() for row in (0, 24)] == ["5", "?"]
 
     window.open_genre_playlist(0)
+    assert heading(window) == "Mix 0 | Loading …"
     window.wait(lambda: window.tracks)
     assert window.stack.currentWidget() is window.table and window.back.isVisibleTo(window)
-    assert window.heading.text() == "Mix 0"
-    assert window.missing.text() == "Download missing (3)"
+    assert heading(window).startswith("Mix 0 | 3 tracks") and heading(window).endswith(", from Curator")
+    assert window.missing.text() == "Download missing (3)" and window.missing.isVisibleTo(window)
     window.download_missing()
     window.wait()
     assert len(list(window.music.glob("Followed/Mix 0/*.m4a"))) == 3
     assert window.library.archived == set()
     assert window.table.item(0, app_module.STATUS).text() == "Ready"
 
-    window.back_to_genre()
-    assert window.stack.currentWidget() is window.results and not window.back.isVisibleTo(window)
+    window.back.click()  # "← Playlists"
+    assert window.stack.currentWidget() is window.genre_page and not window.back.isVisibleTo(window)
+    assert window.results.rowCount() == 25 and window.place == "genres"
+    assert not window.missing.isVisibleTo(window)
 
 
 def test_new_genre_replaces_the_running_one(window):
     window.open_genre("Techno")
     window.open_genre("House")
     window.wait(lambda: window.genre_playlists and not window.count_processes)
-    assert window.heading.text() == "Genre: House (25 playlists)"
+    assert heading(window) == "House | 25 playlists from other channels"
     window.open_genre("   ")  # empty custom genre: nothing happens
-    assert window.heading.text() == "Genre: House (25 playlists)"
+    assert heading(window) == "House | 25 playlists from other channels"
 
 
 def test_follow_survives_restart_and_unfollow_keeps_files(window, tmp_path):
@@ -202,6 +216,8 @@ def test_follow_survives_restart_and_unfollow_keeps_files(window, tmp_path):
     folder = window.music / "Followed" / "Mix 0"
     (folder / "002 - Track 2.flac").write_bytes(
         flac(["purl=https://www.youtube.com/watch?v=00000000002"]))
+    window.show_tab("followed")
+    assert heading(window) == "Followed | 2 playlists from other channels"
     window.close()
     qt = QApplication.instance()
     again = make_window(qt, tmp_path)
@@ -209,9 +225,10 @@ def test_follow_survives_restart_and_unfollow_keeps_files(window, tmp_path):
         saved = again.followed_playlists()
         assert [(p.title, p.channel, p.genre, p.followed) for p in saved] == [
             ("Mix 1", "Curator", "Deep House", True), ("Mix 0", "Curator", "Deep House", True)]
+        assert again.place == "followed" and again.stack.currentWidget() is again.followed_page  # kept
         again.open_followed(again.followed.item(1))
         again.wait(lambda: again.tracks)
-        assert again.heading.text() == "Mix 0" and not again.back.isVisibleTo(again)
+        assert heading(again).startswith("Mix 0 | 3 tracks") and again.back.isVisibleTo(again)
         assert again.follow_button.text() == "✓ Following"
         assert again.table.item(1, app_module.STATUS).text() == "Ready"
         # 1: the fake writes no link, the app did after the download
@@ -232,7 +249,8 @@ def test_pasted_playlist_link_can_be_followed(window):
     window.search.setText("https://www.youtube.com/watch?v=VXGynIEVjfo&list=PLpasted&index=2")
     window.run_search()
     window.wait(lambda: window.tracks)
-    assert window.heading.text() == "List PLpasted (Curator)"
+    assert heading(window).startswith("List PLpasted | 3 tracks") and heading(window).endswith(", from Curator")
+    assert window.place is None and not window.back.isVisibleTo(window)
     assert window.current.url == "https://www.youtube.com/playlist?list=PLpasted"
     assert window.missing.text() == "Download missing (3)"
     window.follow_button.click()
@@ -245,7 +263,7 @@ def test_pasted_playlist_link_can_be_followed(window):
     window.search.setText("https://www.youtube.com/playlist?list=PLpasted")
     window.run_search()  # known now: opens under the saved title
     window.wait(lambda: window.tracks)
-    assert window.heading.text() == "List PLpasted"
+    assert heading(window).startswith("List PLpasted | 3 tracks")
     assert window.follow_button.text() == "✓ Following"
 
 
@@ -259,11 +277,13 @@ def test_own_playlists_cannot_be_followed(window):
 def test_fresh_start_asks_no_channel_until_one_is_set(window, tmp_path):
     assert not window.channel_asked() and window.channel == ""
     assert window.playlists_process is None
-    assert sidebar_texts(window) == [app_module.NO_CHANNEL]
+    assert own_texts(window) == [app_module.NO_CHANNEL]
     assert not any("/playlists" in " ".join(args) or "@" in " ".join(args) for args in calls(tmp_path))
+    window.show_tab("playlists")
+    assert heading(window) == "My playlists | No YouTube channel set"
     asked = []
     window.ask_channel = lambda first=False: asked.append(first)
-    window.open_playlist(window.sidebar.item(0))  # the hint line asks for the channel
+    window.set_channel_button.click()  # My playlists says there is none, its button asks for it
     assert asked == [False] and window.current is None
     del window.ask_channel
 
@@ -272,17 +292,18 @@ def test_fresh_start_asks_no_channel_until_one_is_set(window, tmp_path):
     assert window.set_channel("https://www.youtube.com/@Someone/videos")
     assert window.channel == "https://www.youtube.com/@Someone/playlists"
     window.wait(lambda: window.playlists_process is None)
-    assert sidebar_texts(window) == ["@Someone 1", "@Someone 2"]
+    assert own_texts(window) == ["@Someone 1", "@Someone 2"]
+    assert heading(window) == "My playlists | 2 playlists on @Someone"
     assert calls(tmp_path)[-1][-2:] == ["--", "https://www.youtube.com/@Someone/playlists"]
 
     window.set_channel("@Other")  # changing it reloads My playlists
     window.wait(lambda: window.playlists_process is None)
-    assert sidebar_texts(window) == ["@Other 1", "@Other 2"]
+    assert own_texts(window) == ["@Other 1", "@Other 2"]
 
     window.set_channel("")  # none again: no more requests
     before = len(calls(tmp_path))
     window.reload()
-    assert sidebar_texts(window) == [app_module.NO_CHANNEL]
+    assert own_texts(window) == [app_module.NO_CHANNEL]
     assert len(calls(tmp_path)) == before
     assert window.channel_asked()
 
@@ -294,7 +315,7 @@ def test_channel_is_kept_across_restarts(window, tmp_path):
     try:
         assert again.channel_asked() and again.channel == "https://www.youtube.com/@Someone/playlists"
         again.wait(lambda: again.playlists_process is None)
-        assert sidebar_texts(again) == ["@Someone 1", "@Someone 2"]
+        assert own_texts(again) == ["@Someone 1", "@Someone 2"]
     finally:
         again.close()
 
@@ -440,11 +461,13 @@ def test_similar_tracks_from_a_track(window):
     seed = yt.Track("VXGynIEVjfo", "Love", "Laurent", playlist="p", index=1)
     window.show_tracks([seed])
     window.open_radio(seed)
-    assert window.heading.text() == "Similar to: Love …"
+    assert heading(window) == "Similar to Love | Loading …"
+    assert window.place is None and window.title.colour == "cream"
+    assert not any(button.isChecked() for button in window.tab_buttons.values())
     window.wait(lambda: window.tracks)
     ids = radio_ids(window)
     assert len(ids) == 25 and len(set(ids)) == 25 and seed.id not in ids
-    assert window.heading.text() == "Similar to: Love (25 tracks)"
+    assert heading(window).startswith("Similar to Love | 25 tracks")
     assert not window.radio_processes and window.listing is None
     channels = [t.channel for t in window.tracks]
     assert channels.count("Artist VXGynIEVjfo") <= yt.RADIO_PER_CHANNEL
@@ -470,7 +493,7 @@ def test_similar_tracks_from_a_file_in_the_music_folder(window):
     file.write_bytes(flac(["TITLE=Love in the Sky", "purl=https://www.youtube.com/watch?v=VXGynIEVjfo"]))
     window.search.setText(f" {file} ")
     window.run_search()
-    assert window.heading.text() == "Similar to: Love in the Sky …"
+    assert heading(window) == "Similar to Love in the Sky | Loading …"
     window.wait(lambda: window.tracks)
     assert len(window.tracks) == 25 and "VXGynIEVjfo" not in radio_ids(window)
 
@@ -492,7 +515,7 @@ def test_similar_tracks_from_a_file_in_the_music_folder(window):
 
 def test_similar_tracks_failure_and_replacement(window):
     window.open_radio(yt.Track("brokenRadio", "Gone"))
-    window.wait(lambda: "unviewable" in window.heading.text())
+    window.wait(lambda: "unviewable" in window.title.line.text())
     assert window.tracks == []
     # a new list while the radio is still loading: only the new one fills the table
     window.open_radio(yt.Track("VXGynIEVjfo", "Love"))
@@ -503,22 +526,40 @@ def test_similar_tracks_failure_and_replacement(window):
     assert radio_ids(window) == ["00000000001", "00000000002", "00000000003"]
 
 
+def shelf_point(window, row):
+    """The middle of the sleeve in shelf row; None: beside the sleeves, right of "New crate"."""
+    from PySide6.QtCore import QPointF
+    shelf = window.shelf
+    if row is None:
+        last = shelf.visualItemRect(shelf.item(shelf.count() - 1))
+        assert last.right() + 20 < shelf.viewport().width()  # room beside them
+        return QPointF(shelf.viewport().width() - 5, last.center().y())
+    return QPointF(shelf.visualItemRect(shelf.item(row)).center())
+
+
 def drop_on_crates(qt, window, row, rows):
-    """Drag table rows onto the crate in sidebar row (None: below the crates)."""
-    from PySide6.QtCore import QPointF, Qt
-    from PySide6.QtGui import QDropEvent
+    """Drag table rows onto the crate in shelf row (None: beside the crates, for a new one)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QDragMoveEvent, QDropEvent
 
     data = window.table.mimeData([window.table.item(r, 1) for r in rows])
-    if row is None:
-        point = QPointF(5, window.crate_list.viewport().height() - 2)
-    else:
-        point = QPointF(window.crate_list.visualItemRect(window.crate_list.item(row)).center())
+    point = shelf_point(window, row)
+    move = QDragMoveEvent(point.toPoint(), Qt.DropAction.CopyAction, data,
+                          Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.shelf.dragMoveEvent(move)
+    assert move.isAccepted()
+    marked = window.shelf.count() - 1 if row is None else row  # beside: "New crate" is marked
+    assert window.shelf.drop_row == marked
     drop = QDropEvent(point, Qt.DropAction.CopyAction, data,
                       Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-    window.crate_list.dropEvent(drop)
-    assert drop.isAccepted()
+    window.shelf.dropEvent(drop)
+    assert drop.isAccepted() and window.shelf.drop_row == -1
     for _ in range(5):
         qt.processEvents()
+
+
+def shelf_names(window):
+    return [window.shelf.item(row).text() for row in range(window.shelf.count())]
 
 
 def crate_titles(window):
@@ -534,7 +575,7 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
     window.activate(0)
     window.wait()
     friday = window.new_crate("Friday: late", tracks=window.tracks[:2])
-    assert friday.name == "Friday： late" and window.crate_list.item(0).text() == friday.name
+    assert friday.name == "Friday： late" and shelf_names(window) == [friday.name, "New crate"]
     assert window.stack.currentWidget() is window.table and window.crate is None  # stays
 
     window.search.setText("deep house")
@@ -558,8 +599,9 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
     assert sorted(window.crates) == ["Friday： late", "Spare"]
 
     window.open_crate(friday.name)
-    assert window.heading.text() == "Crate: Friday： late (6 tracks)"
-    assert window.crate_list.currentItem().text() == friday.name
+    assert heading(window).startswith("Friday： late | 6 tracks")
+    assert window.place == "crates" and window.shelf.open_name == friday.name
+    assert window.shelf.currentItem().text() == friday.name
     assert crate_titles(window) == ["Track 1", "Track 2", "Found 1", "Found 3", radio[0].title, radio[1].title]
     assert window.table.item(0, app_module.STATUS).text() == "Ready"
     assert window.missing.text() == "Download missing (5)"
@@ -579,8 +621,10 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
     window.close()
     again = make_window(qt, tmp_path)
     try:
-        assert [again.crate_list.item(r).text() for r in range(2)] == ["Friday： late", "Spare"]
-        again.open_crate(again.crate_list.item(0))
+        assert shelf_names(again) == ["Friday： late", "Spare", "New crate"]
+        assert again.place == "crates" and again.crate is again.crates["Friday： late"]  # kept open
+        again.show_tab("genres")
+        again.shelf.itemClicked.emit(again.shelf.item(0))  # a click on its sleeve
         assert [t.title for t in again.tracks] == [radio[0].title, "Found 1", "Found 3", radio[1].title, "Track 1"]
         assert again.table.item(4, app_module.STATUS).text() == "Ready"  # the file the M3U names
         assert again.missing.text() == "Download missing (4)"
@@ -596,12 +640,13 @@ def test_crate_from_three_sources_survives_restart_and_downloads(window, tmp_pat
                          "../Own/00000000001.m4a"]
 
         again.rename_crate("Friday： late", "Saturday")
-        assert again.heading.text() == "Crate: Saturday (5 tracks)"
+        assert heading(again).startswith("Saturday | 5 tracks") and again.settings.value("crate") == "Saturday"
         assert not (again.music / "Playlists" / "Friday： late.m3u").exists()
         again.rename_crate("Saturday", "Spare")  # taken
         assert "Saturday" in again.crates
         again.delete_crate("Saturday", ask=False)
         assert sorted(again.crates) == ["Spare"] and again.crate is None and again.tracks == []
+        assert heading(again) == "Crates | Pick a crate on the shelf" and not again.settings.value("crate")
         assert not (again.music / "Playlists" / "Saturday.m3u").exists()
         assert len(list(again.music.glob("YouTube/*.m4a"))) == 4  # files stay
     finally:
@@ -1160,7 +1205,7 @@ def test_similar_tracks_from_a_file_of_any_format(window, kind):
         "purl": "https://www.youtube.com/watch?v=VXGynIEVjfo"})
     window.search.setText(file.as_uri())
     window.run_search()
-    assert window.heading.text() == "Similar to: Love in the Sky …"
+    assert heading(window) == "Similar to Love in the Sky | Loading …"
     window.wait(lambda: window.tracks)
     assert len(window.tracks) == 25
     assert window.file_seed(str(make(window.music / f"own.{kind}", {"title": "own"}))) is None
@@ -1328,7 +1373,7 @@ def test_playlists_show_thumbnails_loaded_in_the_background(window, tmp_path):
     from ytcrate import theme, thumbs
     window.set_channel("@Someone")
     window.wait(lambda: window.playlists_process is None)
-    good, lost = (window.sidebar.item(row) for row in range(2))
+    good, lost = (window.own_list.item(row) for row in range(2))
     playlists = [item.data(Qt.ItemDataRole.UserRole) for item in (good, lost)]
     assert all(p.thumbnail.startswith("https://i.ytimg.com/") for p in playlists)
     # the list is there at once, with drawings; the thumbnails come later
@@ -1348,7 +1393,7 @@ def test_playlists_show_thumbnails_loaded_in_the_background(window, tmp_path):
     again = make_window(QApplication.instance(), tmp_path)  # kept after a restart
     try:
         again.wait(lambda: again.playlists_process is None)
-        assert icon_colour(again.sidebar.item(0)) == theme.HONEY
+        assert icon_colour(again.own_list.item(0)) == theme.HONEY
     finally:
         again.close()
 
@@ -1383,7 +1428,7 @@ def test_a_helper_that_does_not_start_leaves_the_drawings(window, monkeypatch):
     window.set_channel("@Someone")
     window.wait(lambda: window.playlists_process is None and window.thumb_process is None)
     for row in range(2):
-        item = window.sidebar.item(row)
+        item = window.own_list.item(row)
         assert icon_colour(item) == drawing_colour(item.data(Qt.ItemDataRole.UserRole))
     assert len(window.covers.failed) == 2  # not tried again and again
 
@@ -1394,7 +1439,7 @@ def test_crate_covers_stay_after_rename_and_restart(window, tmp_path):
     empty = window.new_crate("Empty")
     drawings = window.covers.crate_drawings()
     assert drawings == {"First": covers.DRAWINGS[0], "Empty": covers.DRAWINGS[1]}
-    items = {window.crate_list.item(r).text(): window.crate_list.item(r) for r in range(2)}
+    items = {window.shelf.item(r).text(): window.shelf.item(r) for r in range(2)}
     assert icon_colour(items["Empty"]) == theme.CREAM  # plain cream while empty
     image = covers.drawing_image(covers.DRAWINGS[0], app_module.COVER_ICON)
     assert icon_colour(items["First"]) == image.pixelColor(image.width() // 2, image.height() // 2).name()
@@ -1402,7 +1447,7 @@ def test_crate_covers_stay_after_rename_and_restart(window, tmp_path):
     window.rename_crate("First", "Friday")
     assert window.covers.crate_drawings() == {"Friday": covers.DRAWINGS[0], "Empty": covers.DRAWINGS[1]}
     window.add_to_crate("Empty", tracks(2))
-    assert icon_colour(window.crate_list.item(0)) != theme.CREAM  # "Empty" comes first, not empty now
+    assert icon_colour(window.shelf.item(0)) != theme.CREAM  # "Empty" comes first, not empty now
     window.close()
     again = make_window(QApplication.instance(), tmp_path)
     try:
