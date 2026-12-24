@@ -58,6 +58,7 @@ FOCUS = 2  # the ring around what has the keyboard focus
 TITLE_SIZE, COMPACT_TITLE_SIZE = 60, 30  # the name in a title block, normal and one line
 TRACK_NAME_SIZE = 26  # the selected track's title in the track panel
 EMPTY_HEADING_SIZE = 36  # "Drop tracks here" in an empty crate
+FIRST_NAME_SIZE, FIRST_HEADING_SIZE = 92, 34  # the first start screen: "ytcrate", "Set up yt-dlp"
 
 # Text on ground: every pair is checked for a contrast of at least 4.5:1 (tests/test_theme.py)
 TEXT_PAIRS = [
@@ -285,6 +286,22 @@ QFrame#titleBlock QPushButton:focus {{ border-color: {DARK}; }}
 QFrame#titleBlock QPushButton[kind="{MAIN}"] {{ background: {DARK}; color: {INK}; border-color: {DARK}; }}
 QFrame#titleBlock QPushButton[kind="{MAIN}"]:hover {{ background: {DARK_HOVER}; border-color: {DARK_HOVER}; }}
 QFrame#titleBlock QPushButton[kind="{MAIN}"]:focus {{ border-color: {CREAM}; }}
+QFrame#firstStart {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}
+QFrame#firstFog {{
+    background: {FOG}; border-top-left-radius: {PANEL_RADIUS}px; border-bottom-left-radius: {PANEL_RADIUS}px;
+}}
+QFrame#firstFog QLabel {{ color: {DARK}; }}
+QLabel#firstName {{ font-size: {FIRST_NAME_SIZE}px; font-weight: 500; }}
+QLabel#firstTagline {{ font-size: 20px; }}
+QScrollArea#firstScroll, QScrollArea#firstScroll > QWidget, QWidget#firstParts {{ background: transparent; border: 0; }}
+QLabel#firstHeading {{ font-size: {FIRST_HEADING_SIZE}px; font-weight: 500; }}
+QFrame#firstLine {{ background: {LINE}; }}
+QLabel#setupText {{ color: {MUTED}; font-size: 16px; }}
+QLabel#setupLabel {{ font-weight: 600; }}
+QLabel#setupReady {{ font-size: 16px; font-weight: 600; }}
+QLabel#setupWarning {{ color: {HONEY}; font-size: 16px; }}
+QLabel#setupError {{ color: {ERROR}; font-size: 16px; }}
+QLineEdit#channelField {{ background: {SHELL}; }}
 """
 
 
