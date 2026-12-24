@@ -14,7 +14,10 @@ if not ffmpeg.is_dir():
 licence_folder = licences.collect(ROOT / "build" / "licenses", ROOT / "build" / "ffmpeg-licence")
 # The release this build becomes (written by the workflow); without it the app does not update itself
 version = ROOT / "build" / "version.txt"
-datas = [(str(licence_folder), "licenses"), (str(ROOT / "ytcrate" / "assets"), "ytcrate/assets")]  # assets: Jost (theme.py)
+# The icon files come from packaging/make_icons.py (design/icon.svg); the window icon is in ytcrate/assets
+icon = ROOT / "packaging" / "ytcrate.ico"
+icns = ROOT / "packaging" / "ytcrate.icns"
+datas = [(str(licence_folder), "licenses"), (str(ROOT / "ytcrate" / "assets"), "ytcrate/assets")]  # assets: Jost (theme.py), window icon (app.window_icon)
 datas += [(str(version), ".")] if version.is_file() else []
 
 a = Analysis(
@@ -38,6 +41,7 @@ exe = EXE(
     console=False,  # a window app; the helpers' output still goes to the pipes QProcess gives them
     upx=False,
     target_arch=None,
+    icon=str(icon) if sys.platform == "win32" else None,  # the .exe in the Explorer and the task bar
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="ytcrate", upx=False)
 if sys.platform == "darwin":
@@ -45,6 +49,7 @@ if sys.platform == "darwin":
         coll,
         name="ytcrate.app",
         bundle_identifier="io.github.houmairi.ytcrate",
+        icon=str(icns),
         info_plist={
             "CFBundleName": "ytcrate",
             "CFBundleDisplayName": "ytcrate",
