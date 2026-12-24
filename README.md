@@ -278,9 +278,9 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   SHA-256 and starts it once with `--self-test`; only if that works is it
   installed: on Linux the AppImage file is replaced; on Windows and macOS the new
   copy waits in ytcrate's data folder and takes the old one's place when ytcrate
-  quits. Then ytcrate asks whether to restart now (while downloads run, once
-  they are done); "Later" leaves "Updated: restart" at the bottom right, and
-  otherwise the next start runs the new version. The version before is kept: Options → "Go back
+  quits. Then ytcrate asks once whether to restart now (while downloads or
+  BPM/key analyses run, once they are done); "Later" leaves "Updated: restart"
+  at the bottom right, and otherwise the next start runs the new version. The version before is kept: Options → "Go back
   to the previous version" (automatic updates then leave out the version you
   went back from; "Check for updates now" installs it). Options: "Update
   automatically" (on by default) and "Check for updates now". Not updated: the
