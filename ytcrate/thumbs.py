@@ -79,13 +79,13 @@ def _open(url: str):
     return urllib.request.build_opener(*handlers).open(request, timeout=TIMEOUT)
 
 
-def fetch(url: str, folder: Path, opener=_open, limit: int = MAX_BYTES) -> Path:
+def fetch(url: str, folder: Path, opener=_open, limit: int | None = None) -> Path:
     """Load one picture into folder; returns its file. Raises Error, leaves nothing behind then.
 
     opener(url) gives the answer (tests: a stand-in, no network)."""
     if not allowed(url):
         raise Error("not https on a YouTube image server")
-    folder = Path(folder)
+    folder, limit = Path(folder), MAX_BYTES if limit is None else limit
     target = folder / file_name(url)
     try:
         with opener(url) as answer:
@@ -111,10 +111,10 @@ def fetch(url: str, folder: Path, opener=_open, limit: int = MAX_BYTES) -> Path:
     return target
 
 
-def trim(folder: Path, limit: int = MAX_FOLDER) -> list[Path]:
+def trim(folder: Path, limit: int | None = None) -> list[Path]:
     """Delete the oldest pictures until the folder holds at most limit bytes; returns what went.
     Left-over parts of failed loads go too."""
-    folder = Path(folder)
+    folder, limit = Path(folder), MAX_FOLDER if limit is None else limit
     if not folder.is_dir():
         return []
     gone, kept = [], []

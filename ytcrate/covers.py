@@ -31,6 +31,12 @@ _STEMS = sorted(f.stem for f in FOLDER.glob("*.svg"))
 DRAWINGS = _STEMS + [stem + TURNED for stem in _STEMS]
 
 
+def drawn() -> int:
+    """How many drawings QtSvg can draw (all of DRAWINGS: the build brought them and QtSvg)."""
+    valid = [stem for stem in _STEMS if QSvgRenderer(str(FOLDER / f"{stem}.svg")).isValid()]
+    return 2 * len(valid)
+
+
 def least_used(used) -> str:
     """The drawing a new crate gets: the one the fewest crates have, the first of them on a tie."""
     counts = {drawing: 0 for drawing in DRAWINGS}
@@ -184,7 +190,8 @@ class Covers:
         pixels, drawn for the device pixel ratio (the screen's highest if not given)."""
         ratio = ratio or screen_ratio()
         if isinstance(thing, crates.Crate):
-            key = ("empty",) if not thing.tracks else ("drawing", self.crate_drawing(thing.name))
+            drawing = self.crate_drawing(thing.name)  # an empty one has its drawing too, for later
+            key = ("drawing", drawing) if thing.tracks else ("empty",)
         else:
             file = self.thumbnail_file(thing)
             key = ("thumbnail", file) if file is not None else ("drawing", drawing_for(thing.id))

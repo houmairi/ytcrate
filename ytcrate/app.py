@@ -1234,7 +1234,7 @@ class Window(QMainWindow):
         process.readyReadStandardOutput.connect(read)
         process.finished.connect(finished)
         process.errorOccurred.connect(lambda e: e == QProcess.ProcessError.FailedToStart and finished())
-        program, *first = system.helper("thumbs", str(self.covers.folder), *urls)
+        program, *first = thumbs_command(self.covers.folder, urls)
         process.start(program, first)
 
     def show_covers(self):
@@ -2421,6 +2421,11 @@ def sync_mixxx(music: Path, db: Path = index.MIXXX_DB) -> int:
         if result.changed else ", nothing changed"
     ))
     return 0
+
+
+def thumbs_command(folder: Path, urls: list[str]) -> list[str]:
+    """The helper that loads thumbnails (tests: a stand-in without network)."""
+    return system.helper("thumbs", str(folder), *urls)
 
 
 def covers_folder() -> Path:
