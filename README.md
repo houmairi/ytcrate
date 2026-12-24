@@ -181,6 +181,16 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   read them too; each track has a `#YTCRATE:{…}` comment with its video id and
   source, which is all a track not downloaded yet has (players skip it).
   Entries other tools put in the file are kept at the end.
+- **How the set moves**, above a crate's tracks (from 2 tracks with BPM on):
+  the crate in order on a dial, one dot per track with its Camelot code, higher
+  is faster. Between two tracks in a row: a solid line if they mix, a dashed one
+  if not (the mouse on it says why: "9B to 10A: keys do not fit", "tempo 11 %
+  apart"), a dotted one if BPM or key of one is missing (that one is "?").
+  A track at half or double the set's tempo stands where it is played. On the
+  right: what to check. The red needle is the selected track, dark dots mix
+  with it; a click on a dot (or ←/→ on the dial) selects a track. Longer sets
+  scroll sideways. A click on the heading folds it (kept); below 760 px window
+  height it starts folded.
 - **Crates in Mixxx**: every crate shows up in Mixxx as a crate *and* a playlist
   named `ytcrate: <crate>` (Mixxx crates have no order, the playlist keeps it),
   with its downloaded tracks. ytcrate writes them into `~/.mixxx/mixxxdb.sqlite`
