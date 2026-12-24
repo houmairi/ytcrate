@@ -222,3 +222,25 @@ def test_in_the_theme(qt, window):  # noqa: F811 (qt: test_theme's fixture, appl
     window.show_tab("genres")
     block = window.title.grab().toImage()
     assert block.pixelColor(block.width() // 2, 4).name() == theme.HONEY
+
+
+def test_a_genre_search_that_ends_late_leaves_the_other_tab_alone(window):
+    window.new_crate("Open", tracks=tracks(2))
+    window.open_genre("House")
+    window.show_tab("crates")  # before yt-dlp has answered
+    window.open_crate("Open")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    assert window.place == "crates" and window.crate is window.crates["Open"]
+    assert window.stack.currentWidget() is window.table and heading(window).startswith("Open | 2 tracks")
+    assert window.shelf_box.isVisibleTo(window)
+    window.show_tab("genres")  # the results are there when you come back
+    assert window.results.rowCount() == 25 and heading(window) == "House | 25 playlists from other channels"
+
+    # a playlist opened while the genre is still being searched keeps loading and shows
+    window.follow(window.genre_playlists[0])
+    window.open_genre("Techno")
+    window.show_tab("followed")
+    window.open_followed(window.followed.item(0))
+    window.wait(lambda: window.genre_playlists and not window.count_processes and window.tracks)
+    assert window.place == "followed" and window.stack.currentWidget() is window.table
+    assert heading(window).startswith("Mix 0 | 3 tracks")

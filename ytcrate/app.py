@@ -1507,9 +1507,6 @@ class Window(QMainWindow):
             self.crate = self.crates.get(name)
         if (self.music / crates.FOLDER).is_dir():  # not a music folder that is just not there
             self.covers.keep_crates(self.crates)
-        self.show_crates()
-
-    def show_crates(self):
         self._mark_crate()
 
     def _mark_crate(self):
@@ -1549,7 +1546,7 @@ class Window(QMainWindow):
         if not self._save_crate(crate, show=False):
             return None
         self.crates[crate.name] = crate
-        self.show_crates()
+        self._mark_crate()
         if open_it:
             self.open_crate(crate.name)
         else:
@@ -1685,7 +1682,7 @@ class Window(QMainWindow):
         self.covers.rename_crate(name, crate.name)
         if self.open_name == name:
             self._remember_crate(crate.name)
-        self.show_crates()
+        self._mark_crate()
         self.crates_changed()
         if crate is self.crate:
             self._show_crate()
@@ -1708,7 +1705,7 @@ class Window(QMainWindow):
         self.covers.forget_crate(name)
         if self.open_name == name:
             self._remember_crate("")
-        self.show_crates()
+        self._mark_crate()
         if crate is self.crate:
             self._show_no_crate()
         self.statusBar().showMessage(f"Deleted crate {name} (files stay)")
@@ -1845,8 +1842,8 @@ class Window(QMainWindow):
         self._set_tab("genres")
         self.genre_heading = query
         self.genre_note = "Looking for playlists …"
-        self.genre_playlists = []
         self.show_playlists([])
+        self._show_page(self.genre_page)  # only here: the results that come in later fill it, wherever you are
 
         def done(out):
             self.genre_process = None
@@ -1860,7 +1857,8 @@ class Window(QMainWindow):
         def failed(message):
             self.genre_process = None
             self.genre_note = message
-            self._update_title()
+            if self.stack.currentWidget() is self.genre_page:
+                self._update_title()
 
         self.genre_process = self._run(yt.genre_args(query, self.cookie_browser), done, failed)
 
@@ -1879,10 +1877,11 @@ class Window(QMainWindow):
         self.count_processes = []
 
     def show_playlists(self, playlists):
+        """The genre's playlists into the results; the page shows them only if it is open (a search
+        that ends after another tab or a playlist was opened leaves those where they are)."""
         self.genre_playlists = playlists
-        if self.stack.currentWidget() is not self.genre_page:
-            self._show_page(self.genre_page)
-        self._update_title()
+        if self.stack.currentWidget() is self.genre_page:
+            self._update_title()
         self.results.setRowCount(len(playlists))
         for row, playlist in enumerate(playlists):
             for column, text in enumerate((playlist.title, playlist.channel, "…")):
