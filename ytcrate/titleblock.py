@@ -48,9 +48,12 @@ class ElidedLabel(QLabel):
         self._full = text
         self.setAccessibleName(text)
         self._elide()
+        self.updateGeometry()  # its size hint is the whole text
 
     def _elide(self):
-        shown = QFontMetrics(self.font()).elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.width()))
+        metrics, room = QFontMetrics(self.font()), max(0, self.width())
+        fits = metrics.horizontalAdvance(self._full) <= room  # elidedText() can cut a text that just fits
+        shown = self._full if fits else metrics.elidedText(self._full, Qt.TextElideMode.ElideRight, room)
         self.setText(shown)
         self.setToolTip(self._full if shown != self._full else "")
 
@@ -67,7 +70,7 @@ class ElidedLabel(QLabel):
         return QSize(0, super().minimumSizeHint().height())
 
     def sizeHint(self):
-        return QSize(QFontMetrics(self.font()).horizontalAdvance(self._full), super().sizeHint().height())
+        return QSize(QFontMetrics(self.font()).horizontalAdvance(self._full) + 2, super().sizeHint().height())
 
 
 class Bars(QWidget):

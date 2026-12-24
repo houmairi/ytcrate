@@ -48,7 +48,7 @@ COMPACT_BELOW = 900  # window height: below it the title block is one line, the 
 SHELF_SLIDE_MS = 160  # the shelf sliding in while tracks are dragged in another tab
 GENRE_COLUMN = 240  # pixels: the genres beside their playlists
 THUMB_BATCH = 12  # thumbnails per helper run (thumbs.py loads a few of them at a time)
-RED, GREY = QColor(theme.ERROR), QColor(theme.MUTED)  # errors, hints
+RED = QColor(theme.ERROR)  # errors
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
 UPDATE_MS = 6 * 60 * 60 * 1000  # look for updates this often (and at start)
@@ -469,9 +469,8 @@ class Window(QMainWindow):
     def _build(self):
         self.setWindowTitle("ytcrate")
         self.setMinimumSize(*MIN_SIZE)
-        geometry = self.settings.value("geometry")
-        if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
-            self.resize(*START_SIZE)
+        size = self.settings.value("window_size")
+        self.resize(size if isinstance(size, QSize) and size.isValid() else QSize(*START_SIZE))
 
         self.search = QLineEdit(placeholderText="Search YouTube, paste a link or drop a file")
         self.search.setAccessibleName("Search")
@@ -573,8 +572,7 @@ class Window(QMainWindow):
 
         # ---- the crate shelf
         self.shelf = Shelf(dragged_tracks, self._dropped_on_crates, self.crate_menu)
-        self.shelf.itemClicked.connect(self._shelf_clicked)
-        self.shelf.itemActivated.connect(self._shelf_clicked)
+        self.shelf.chosen.connect(self._shelf_clicked)
         for key, slot in (
             (QKeySequence(Qt.Key.Key_F2), lambda: self._on_shelf(self.rename_crate)),
             (QKeySequence.StandardKey.Delete, lambda: self._on_shelf(self.delete_crate)),
@@ -693,6 +691,7 @@ class Window(QMainWindow):
         # ---- the title block: name, what is known, the buttons that fit the list
         self.title = TitleBlock()
         self.title_note = ""  # instead of the summary: loading, an error, a hint
+        self.findable_rows = 0
         self.found_words = ""  # after the count in the summary: "found on YouTube" for a search
         self.back_page: QWidget | None = None  # where "← Playlists" goes
         self.back = QPushButton("← Playlists")
@@ -900,7 +899,7 @@ class Window(QMainWindow):
             channel = self.current.channel if self.current is not None and self.current.followed else ""
             self.title.set_line(f"{line}, from {channel}" if channel else line)
         self.back.setVisible(self.back_page is not None)
-        findable = len(self.without_bpm(self.shown_tracks()))
+        findable = self.findable_rows
         self.find_button.setVisible(bool(findable))
         self.find_button.setToolTip(f"Find BPM and key of {findable} track{'' if findable == 1 else 's'}")
         self._show_follow_button()
@@ -2145,6 +2144,7 @@ class Window(QMainWindow):
             self.end_mix()
             seed = None
         fitting, self.mix_left_out = 0, []
+        self.findable_rows = 0  # rows that show and whose BPM and key can be found
         for row, track in enumerate(self.tracks):
             kind, word, tip, progress = self.status_of(track)
             item = self.table.item(row, STATUS)
@@ -2168,6 +2168,7 @@ class Window(QMainWindow):
             fit = mix.fits(seed, (bpm, key)) if seed else True
             self.table.setRowHidden(row, not fit)
             fitting += bool(fit)
+            self.findable_rows += bool(fit and findable)
             if fit is None:
                 self.mix_left_out.append(track)
             path = self.library.path(track.id)
@@ -2613,7 +2614,9 @@ class Window(QMainWindow):
             self.statusBar().showMessage(f"BPM and key not written into {Path(path).name}: {e}")
 
     def closeEvent(self, event):
-        self.settings.setValue("geometry", self.saveGeometry())  # the size, for the next start
+        if not self.isMaximized() and not self.isFullScreen():  # the size, for the next start
+            self.settings.setValue("window_size", self.size())
+        self.settings.setValue("maximized", self.isMaximized())
         self.queue.clear()
         self.to_analyse.clear()
         self.update_timer.stop()
@@ -2756,7 +2759,7 @@ def main(args: list[str] | None = None):
         data_folder = ytdlp_folder().parent
         release.cleanup(data_folder, system.app_version())
     window = Window(music, settings)
-    window.show()
+    window.showMaximized() if settings.value("maximized", False, type=bool) else window.show()
     QTimer.singleShot(0, window.first_start)
     window.start_updates()
     code = app.exec()

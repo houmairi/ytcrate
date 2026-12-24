@@ -76,7 +76,7 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   after a download fails the way an old yt-dlp fails ("Unable to extract",
   "nsig extraction failed", "Requested format is not available" …, at most once
   an hour); a new one is checked against `SHA2-256SUMS` like the first. A yt-dlp
-  you installed yourself is yours to update: after such a failure the status bar
+  you installed yourself is yours to update: after such a failure the foot line
   says how (`yt-dlp -U`, pip, winget, brew).
 - yt-dlp needs a **JavaScript runtime** for YouTube: [Deno](https://deno.com)
   or [Node.js](https://nodejs.org). ytcrate says so when neither is installed.
@@ -90,11 +90,20 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   only talks to YouTube (through yt-dlp, and for the playlist thumbnails), to
   GitHub for its own updates and, once you confirm, for yt-dlp.
 
+- **The window:** tabs on top (Crates, My playlists, Followed, Genres; Ctrl+1
+  to Ctrl+4), the search field (Ctrl+L) and Options. Above the tracks, the
+  title block has the list's name, what is known about it ("12 tracks, 1 h 17
+  min, 120 to 126 BPM") and the buttons that fit it ("Find BPM and key",
+  "Download missing", "Follow", "← Playlists", Alt+←). The foot line has the
+  messages, the Mixxx and Rekordbox state and "Updated: restart". ytcrate
+  remembers the window's size, the tab and the open crate. Below 900 px height
+  the title block is one line and the crate covers are smaller.
+
 - **My playlists** are the playlists of your own YouTube channel. At the first
   start ytcrate asks for it once: its `@handle` (e.g. `@Roktoru`), a link to the
   channel or to its playlists page. "Skip" uses ytcrate without one: then no
-  channel is asked for its playlists at all, and "My playlists" says so.
-  Options → "My YouTube channel…" (or right-click "My playlists") changes it
+  channel is asked for its playlists at all, and "My playlists" says so, with a
+  button to set one. Options → "My YouTube channel…" (or right-click the list) changes it
   later and reloads the list; files already downloaded stay where they are.
 - **Cookies**: Options → "Use cookies from" (none by default) lets yt-dlp sign
   in to YouTube with the cookies of Firefox, Chrome, Edge, Brave, Safari …, for
@@ -106,12 +115,12 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
 - **Playlist tracks** go to `~/Music/<playlist>/NNN - Title.m4a` and into
   `~/Music/archive.txt`: same layout and archive as the yt-dlp playlist command,
   so both can be mixed.
-- **Genres** (sidebar) list playlists other channels curate, found by YouTube's
+- **Genres** (tab) list playlists other channels curate, found by YouTube's
   "Type: Playlist" search filter; "Extra words" (e.g. `2026`, `melodic`) are
   added to the search. Their tracks go to `~/Music/Followed/<playlist>/` and
   not into the archive, which stays for your own playlists.
-- **Followed playlists** (sidebar, under "My playlists"): "Follow" on a genre
-  playlist (button above the tracks or right-click in the list) or on a pasted
+- **Followed playlists** (tab "Followed"): "Follow" on a genre
+  playlist (button in the title block or right-click in the list) or on a pasted
   playlist link. They are kept in the app settings and download like genre
   playlists to `~/Music/Followed/<playlist>/`; "Download missing" fetches what
   the curator added since. Unfollow only takes it off the list, files stay.
@@ -146,12 +155,14 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   window (from Mixxx or a file manager) or paste its path into the search field:
   the video id comes from its YouTube link tag. Downloads go to `~/Music/YouTube/`
   like search results.
-- **Crates** (sidebar): your own set lists from any source. "New crate", then
-  drag tracks onto it or right-click them, "Add to crate" (dropped below the
-  crates: a new one). Tracks not downloaded yet can be added; "Download missing"
+- **Crates** (tab): your own set lists from any source, as a shelf of sleeves
+  (more than fit scroll sideways with the wheel or the arrow keys, Enter opens
+  one). "New crate" (Ctrl+N), then drag tracks onto its sleeve or right-click
+  them, "Add to crate"; dropped on "New crate" or beside the sleeves: a new one.
+  While tracks are dragged in another tab, the shelf slides in at the top. Tracks not downloaded yet can be added; "Download missing"
   fetches them into the folder of their source (playlist folder, `Followed/`,
   `YouTube/`). In a crate: drag rows or Ctrl+↑/↓ to reorder, Del removes.
-  Rename and delete by right-click; deleting a crate keeps its files. Stored as
+  Rename (F2) and delete (Del) by right-click or on the shelf; deleting a crate keeps its files. Stored as
   `~/Music/Playlists/<crate>.m3u` with paths relative to it, so other players
   read them too; each track has a `#YTCRATE:{…}` comment with its video id and
   source, which is all a track not downloaded yet has (players skip it).
@@ -160,7 +171,7 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   named `ytcrate: <crate>` (Mixxx crates have no order, the playlist keeps it),
   with its downloaded tracks. ytcrate writes them into `~/.mixxx/mixxxdb.sqlite`
   only while Mixxx is closed (Mixxx keeps its library in memory): at start, a
-  few seconds after a change and on quit; while Mixxx runs, the status bar says
+  few seconds after a change and on quit; while Mixxx runs, the foot line says
   so and the crates go in as soon as Mixxx is closed. Before each change the
   database is backed up to `~/.mixxx/ytcrate-backups/` (the last 5, plus
   `mixxxdb-before-ytcrate.sqlite` from the first time, kept for good). Only
@@ -252,7 +263,7 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   otherwise the next start does. Before installing, the new version is tried in
   a temporary folder; if it does not start here (e.g. a package is missing), the
   old one stays. Nothing is installed while the checkout is on another branch or
-  has changed files or own commits; the status bar says so. Options: "Update
+  has changed files or own commits; the foot line says so. Options: "Update
   automatically" (on by default) and "Check for updates now".
 
 ## File formats

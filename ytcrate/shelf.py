@@ -7,7 +7,7 @@ added to its crate, dropped on "New crate" or beside the sleeves make a new one;
 under the mouse is marked while they are dragged. One delegate paints every sleeve, the
 item's text is the crate's name (screen readers, tests) and its icon the cover."""
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate
 
@@ -122,7 +122,11 @@ class ShelfDelegate(QStyledItemDelegate):
 class Shelf(QListWidget):
     """dropped(name or None, tracks): tracks dropped on a crate, or for a new one.
     menu_wanted(name or None, global point): right-click or the menu key on a sleeve.
-    read_tracks(mime data) -> tracks: the rows dragged from a track list, [] for anything else."""
+    read_tracks(mime data) -> tracks: the rows dragged from a track list, [] for anything else.
+    chosen(item): a sleeve clicked, or Enter on it (never both for one click, as itemClicked and
+    itemActivated can be)."""
+
+    chosen = Signal(object)
 
     def __init__(self, read_tracks, dropped, menu_wanted):
         super().__init__()
@@ -151,6 +155,7 @@ class Shelf(QListWidget):
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         self.setItemDelegate(ShelfDelegate(self))
         self._fix_height()
+        self.itemClicked.connect(self.chosen.emit)
 
     # ---- sizes ----------------------------------------------------------------
 
@@ -221,10 +226,16 @@ class Shelf(QListWidget):
 
     def keep_open_in_view(self):
         """After the layout: the open sleeve scrolled into view."""
-        def scroll():
+        def scroll():  # scrollToItem() can stop a pixel short of it
             item = self.item_of(self.open_name)
-            if item is not None:
-                self.scrollToItem(item, QAbstractItemView.ScrollHint.EnsureVisible)
+            if item is None:
+                return
+            rect, bar = self.visualItemRect(item), self.horizontalScrollBar()
+            room = self.viewport().width()
+            if rect.left() < 0:
+                bar.setValue(bar.value() + rect.left() - self.spacing())
+            elif rect.right() >= room:
+                bar.setValue(bar.value() + rect.right() - room + 1 + self.spacing())
         QTimer.singleShot(0, scroll)
 
     def resizeEvent(self, event):
@@ -240,6 +251,13 @@ class Shelf(QListWidget):
         bar = self.horizontalScrollBar()
         bar.setValue(bar.value() - step)
         event.accept()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.currentItem() is not None:
+            self.chosen.emit(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def contextMenuEvent(self, event):
         if event.reason() == event.Reason.Keyboard:  # the menu key: the sleeve with the focus
