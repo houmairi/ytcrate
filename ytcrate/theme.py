@@ -29,6 +29,10 @@ RUST = "#b5532a"  # covers, dial
 DARK = "#1f1510"  # text on honey, fog and cream
 ERROR = "#ffa793"  # failed
 WAX = "#0f0a08"  # records
+SAND = "#d9c3a0"  # dial: tracks that do not mix with the selected one
+DEEP_RUST = "#8f2f17"  # dial: two tracks in a row that do not mix
+BROWN = "#7a5f4c"  # dial: BPM or key missing
+WHITE = "#ffffff"  # dial: the selected track's code
 GROOVE = "#46342a"  # records
 # In between: hovered and pressed buttons, every other row, what is switched off
 RAISED_HOVER = "#523b2f"
@@ -58,8 +62,8 @@ TRACK_NAME_SIZE = 26  # the selected track's title in the track panel
 TEXT_PAIRS = [
     (fg, bg) for fg in (INK, MUTED, HONEY, ERROR) for bg in (SHELL, PANEL, RAISED, RAISED_HOVER, ALTERNATE)
 ] + [(DARK, bg) for bg in (HONEY, HONEY_HOVER, FOG, FOG_HOVER, CREAM, CREAM_HOVER)] + [
-    (INK, bg) for bg in (DARK, DARK_HOVER)  # the main button on a title block
-]
+    (INK, bg) for bg in (DARK, DARK_HOVER)  # the main button on a title block, dial dots
+] + [(DARK, SAND), (WHITE, RUST)]  # dial dots
 
 MAIN, OUTLINE, TAB, GENRE = "main", "outline", "tab", "genre"  # button kinds (kind())
 # Jost 3.7 from github.com/indestructible-type/Jost (fonts/ttf at commit 35f141c), OFL.txt beside it
@@ -260,6 +264,13 @@ QFrame#titleBlock QLabel {{ color: {DARK}; }}
 QLabel#titleName {{ font-size: {TITLE_SIZE}px; font-weight: 500; }}
 QFrame#titleBlock[compact="true"] QLabel#titleName {{ font-size: {COMPACT_TITLE_SIZE}px; }}
 QLabel#titleLine {{ font-weight: 600; }}
+QPushButton#dialHeading {{
+    background: transparent; color: {INK}; border: {FOCUS}px solid transparent; padding: 0 4px; margin-left: -6px;
+    min-height: 26px; font-size: {FONT_SIZE}px; font-weight: 700; text-align: left;
+}}
+QPushButton#dialHeading:hover {{ color: {HONEY}; }}
+QPushButton#dialHeading:focus {{ border-color: {HONEY}; }}
+QLabel#dialSummary {{ color: {MUTED}; font-size: 14px; }}
 QFrame#titleBlock QPushButton {{ background: {CREAM}; color: {DARK}; border-color: {CREAM}; padding: 0 18px; }}
 QFrame#titleBlock QPushButton:hover {{ background: {CREAM_HOVER}; border-color: {CREAM_HOVER}; }}
 QFrame#titleBlock[place="cream"] QPushButton {{ background: {FOG}; border-color: {FOG}; }}

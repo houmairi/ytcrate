@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
-    covers, crates, shelf, index, mix, mixxx_sync, rekordbox, release, system, theme, thumbs, tracklist, trackpanel, update, yt,
+    covers, crates, shelf, index, mix, mixxx_sync, rekordbox, release, setline, system, theme, thumbs, tracklist, trackpanel, update, yt,
     ytdlp_fetch,
 )
 from .library import (
@@ -35,6 +35,7 @@ from .shelf import Shelf
 from .sleeves import PLAYLIST, FlowLayout, Sleeves
 from .titleblock import CREAM, FOG, HONEY, TitleBlock, summary
 from .tracklist import BPM, CHANNEL, GENRE, HEADERS, KEY, LENGTH, NUMBER, STATUS, TITLE
+from .setdial import SetStrip
 from .trackpanel import TrackPanel
 
 PARALLEL = 2
@@ -48,6 +49,7 @@ TABS = [("crates", "Crates"), ("playlists", "My playlists"), ("followed", "Follo
 START_SIZE, MIN_SIZE = (1280, 860), (1000, 650)  # the window (issues/18-redesign.md)
 COMPACT_BELOW = 900  # window height: below it the title block is one line, the shelf's covers small
 FOLD_BELOW = 1200  # window width: below it the track panel is folded, a button at the right edge opens it
+DIAL_FOLD_BELOW = 760  # window height: below it "How the set moves" is folded to its heading
 SHELF_SLIDE_MS = 160  # the shelf sliding in while tracks are dragged in another tab
 GENRE_FIELD = 240  # pixels: "Other genre" and "Extra words" beside the genre buttons
 GENRE_GAP = 8  # between the genre buttons
@@ -715,6 +717,14 @@ class Window(QMainWindow):
         mix_row.addWidget(self.mix_find)
         mix_row.addWidget(self.mix_all)
         self.mix_bar.hide()
+
+        # ---- how the set moves: a crate's tempo and keys on a dial
+        self.set_strip = SetStrip()
+        self.set_strip.dial.chosen.connect(self.select_track_row)
+        self.set_strip.folded_changed.connect(self._dial_folded)
+        self.dial_folded = self.settings.value("dial_folded", False, type=bool)  # by hand, kept
+        self.dial_small_open = False  # unfolded by hand below DIAL_FOLD_BELOW px height
+        self.set_strip.hide()
         self.stack = QStackedWidget()
         for page in (self.table, self.own_page, self.followed_page, self.genre_page):
             self.stack.addWidget(page)
@@ -774,6 +784,8 @@ class Window(QMainWindow):
         inside.addWidget(self.mix_bar)
         lists = QVBoxLayout()
         lists.setContentsMargins(12, 12, 12, 0)
+        lists.setSpacing(0)
+        lists.addWidget(self.set_strip)
         lists.addWidget(self.stack)
         inside.addLayout(lists, 1)
         inside.addWidget(self.foot)
@@ -812,6 +824,7 @@ class Window(QMainWindow):
         self.title.set_compact(compact)
         self.shelf.set_compact(compact)
         self.track_panel.set_compact(compact)
+        self._fold_dial()
         self._place_panel()
         if self.shelf_slide.state() != QPropertyAnimation.State.Running:
             self.shelf_box.setMaximumHeight(self.shelf.height())
@@ -2220,6 +2233,7 @@ class Window(QMainWindow):
         self.missing.setEnabled(bool(missing and bulk))
         self.missing.setVisible(bool(missing and bulk) and self.stack.currentWidget() is self.table)
         self._update_title()
+        self._update_dial()
         self._place_panel()
         if self.running or self.queue:
             self.statusBar().showMessage(f"Downloading {len(self.running)}, waiting {len(self.queue)}")
@@ -2241,7 +2255,33 @@ class Window(QMainWindow):
         if filled != self.table.filled:
             self.table.filled = filled
             self.table.viewport().update()
+        self.set_strip.dial.set_selected(row)
         self._update_panel(row)
+
+    # ---- how the set moves ---------------------------------------------------
+
+    def _update_dial(self):
+        """The dial above a crate's tracks, from 2 tracks with BPM on (playlists have no set order)."""
+        values = self.row_values
+        on = self.crate is not None and self.stack.currentWidget() is self.table and setline.shows(values)
+        if on:
+            self.set_strip.show_set(values, [t.title for t in self.tracks])
+            self.set_strip.dial.set_selected(self.selected_row())
+        self.set_strip.setVisible(on)
+
+    def dial_is_small(self) -> bool:
+        return self.height() < DIAL_FOLD_BELOW
+
+    def _fold_dial(self):
+        """Folded as chosen by hand; below DIAL_FOLD_BELOW px height folded unless opened there."""
+        self.set_strip.set_folded(not self.dial_small_open if self.dial_is_small() else self.dial_folded)
+
+    def _dial_folded(self, folded: bool):
+        if self.dial_is_small():
+            self.dial_small_open = not folded
+        else:
+            self.dial_folded = folded
+            self.settings.setValue("dial_folded", folded)
 
     # ---- the track panel ------------------------------------------------------
 
