@@ -98,12 +98,17 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   messages, the Mixxx and Rekordbox state and "Updated: restart". ytcrate
   remembers the window's size, the tab and the open crate. Below 900 px height
   the title block is one line and the crate covers are smaller.
+- **Sleeves:** My playlists, Followed and a genre's playlists show as a grid of
+  sleeves (cover, title, channel, number of tracks), as many columns as fit. A
+  click or Return opens one, the arrow keys move between them, right-click has
+  its menu; "← Playlists" goes back to the grid where you left it. Track counts
+  come in one by one ("…" while asked, "?" if YouTube does not say).
 
 - **My playlists** are the playlists of your own YouTube channel. At the first
   start ytcrate asks for it once: its `@handle` (e.g. `@Roktoru`), a link to the
   channel or to its playlists page. "Skip" uses ytcrate without one: then no
   channel is asked for its playlists at all, and "My playlists" says so, with a
-  button to set one. Options → "My YouTube channel…" (or right-click the list) changes it
+  button to set one. Options → "My YouTube channel…" (or right-click the sleeves) changes it
   later and reloads the list; files already downloaded stay where they are.
 - **Cookies**: Options → "Use cookies from" (none by default) lets yt-dlp sign
   in to YouTube with the cookies of Firefox, Chrome, Edge, Brave, Safari …, for
@@ -115,13 +120,14 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
 - **Playlist tracks** go to `~/Music/<playlist>/NNN - Title.m4a` and into
   `~/Music/archive.txt`: same layout and archive as the yt-dlp playlist command,
   so both can be mixed.
-- **Genres** (tab) list playlists other channels curate, found by YouTube's
+- **Genres** (tab): pick a genre from the buttons on top (or type one under
+  "Other genre") for the playlists other channels curate, found by YouTube's
   "Type: Playlist" search filter; "Extra words" (e.g. `2026`, `melodic`) are
   added to the search. Their tracks go to `~/Music/Followed/<playlist>/` and
   not into the archive, which stays for your own playlists.
-- **Followed playlists** (tab "Followed"): "Follow" on a genre
-  playlist (button in the title block or right-click in the list) or on a pasted
-  playlist link. They are kept in the app settings and download like genre
+- **Followed playlists** (tab "Followed"): "Follow" on a genre playlist's
+  sleeve (or in its title block, or right-click) or on a pasted playlist link;
+  "Following" on a sleeve unfollows. They are kept in the app settings and download like genre
   playlists to `~/Music/Followed/<playlist>/`; "Download missing" fetches what
   the curator added since. Unfollow only takes it off the list, files stay.
 - **Track index** `~/Music/ytcrate.sqlite`: every download with its title,

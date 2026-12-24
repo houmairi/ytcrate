@@ -4,8 +4,9 @@
 nothing falls back to the system's light or dark theme), Jost and the style sheet. One dark
 look, whatever the system's theme is.
 
-Buttons come in three kinds: second (raised, every QPushButton), main (honey: `kind(button,
-MAIN)`, and a dialog's default button) and outline (`kind(button, OUTLINE)`)."""
+Buttons come in these kinds: second (raised, every QPushButton), main (honey: `kind(button,
+MAIN)`, and a dialog's default button), outline (`kind(button, OUTLINE)`), tab and genre (honey
+when checked)."""
 
 from pathlib import Path
 
@@ -59,7 +60,7 @@ TEXT_PAIRS = [
     (INK, bg) for bg in (DARK, DARK_HOVER)  # the main button on a title block
 ]
 
-MAIN, OUTLINE, TAB = "main", "outline", "tab"  # button kinds (kind())
+MAIN, OUTLINE, TAB, GENRE = "main", "outline", "tab", "genre"  # button kinds (kind())
 # Jost 3.7 from github.com/indestructible-type/Jost (fonts/ttf at commit 35f141c), OFL.txt beside it
 FONTS = Path(__file__).resolve().parent / "assets" / "fonts"
 FONT_FILES = ["Jost-400-Book.ttf", "Jost-500-Medium.ttf", "Jost-600-Semi.ttf", "Jost-700-Bold.ttf"]
@@ -227,6 +228,15 @@ QPushButton[kind="{TAB}"]:checked {{ background: {RAISED}; color: {INK}; border-
 QPushButton[kind="{TAB}"]:focus {{ border-color: {INK}; }}
 QListWidget#shelf, QListWidget#shelf:focus {{ background: transparent; border: 0; padding: 0; }}
 QListWidget#shelf::item, QListWidget#shelf::item:hover, QListWidget#shelf::item:selected {{
+    background: transparent; padding: 0;
+}}
+QPushButton[kind="{GENRE}"] {{ background: {PANEL}; color: {INK}; border-color: {PANEL}; padding: 0 12px; }}
+QPushButton[kind="{GENRE}"]:hover {{ background: {RAISED}; border-color: {RAISED}; }}
+QPushButton[kind="{GENRE}"]:checked {{ background: {HONEY}; color: {DARK}; border-color: {HONEY}; }}
+QPushButton[kind="{GENRE}"]:checked:hover {{ background: {HONEY_HOVER}; border-color: {HONEY_HOVER}; }}
+QPushButton[kind="{GENRE}"]:focus {{ border-color: {INK}; }}
+QListWidget#sleeves, QListWidget#sleeves:focus {{ background: transparent; border: 0; padding: 0; }}
+QListWidget#sleeves::item, QListWidget#sleeves::item:hover, QListWidget#sleeves::item:selected {{
     background: transparent; padding: 0;
 }}
 QFrame#panel {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}

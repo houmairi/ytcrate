@@ -20,7 +20,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QStackedWidget, QStatusBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -31,6 +31,7 @@ from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
 from .shelf import Shelf
+from .sleeves import PLAYLIST, FlowLayout, Sleeves
 from .titleblock import CREAM, FOG, HONEY, TitleBlock, summary
 from .tracklist import BPM, CHANNEL, GENRE, HEADERS, KEY, LENGTH, NUMBER, STATUS, TITLE
 
@@ -41,12 +42,12 @@ BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
 ANALYSE_MAX = 20 * 60  # seconds; longer ones are DJ sets, without one BPM and key
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
-COVER_ICON = 24  # pixels: covers in the playlist lists
 TABS = [("crates", "Crates"), ("playlists", "My playlists"), ("followed", "Followed"), ("genres", "Genres")]
 START_SIZE, MIN_SIZE = (1280, 860), (1000, 650)  # the window (issues/18-redesign.md)
 COMPACT_BELOW = 900  # window height: below it the title block is one line, the shelf's covers small
 SHELF_SLIDE_MS = 160  # the shelf sliding in while tracks are dragged in another tab
-GENRE_COLUMN = 240  # pixels: the genres beside their playlists
+GENRE_FIELD = 240  # pixels: "Other genre" and "Extra words" beside the genre buttons
+GENRE_GAP = 8  # between the genre buttons
 THUMB_BATCH = 12  # thumbnails per helper run (thumbs.py loads a few of them at a time)
 RED = QColor(theme.ERROR)  # errors
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
@@ -58,6 +59,8 @@ YTDLP_WAIT_MS = 30 * 1000  # Windows: downloads are running, look for a new yt-d
 # The downloadable app's data folder (main() sets it): updates keep their copies in <it>/update
 data_folder: Path | None = None
 NO_CHANNEL = "Set your channel to see your playlists here"
+PICK_GENRE = "Pick a genre above, or type one under Other genre"
+NO_FOLLOWED = "None yet: open a playlist from Genres or paste a link, then Follow"
 # First start and About box: the user's part (README, "Legal")
 LEGAL = (
     "Only download what you have the right to (your own uploads, Creative Commons, free"
@@ -439,6 +442,8 @@ class Window(QMainWindow):
         self.playlists_process: QProcess | None = None
         self.genre_playlists: list[yt.Playlist] = []
         self.genre_heading = ""  # the genre and extra words searched
+        self.genre_chosen = ""  # the genre of them
+        self.genre_error = False  # genre_note is an error
         self.genre_note = ""  # instead of the number of playlists: looking, or an error
         self.genre_process: QProcess | None = None
         self.count_processes: list[QProcess] = []
@@ -589,15 +594,13 @@ class Window(QMainWindow):
         self.shelf_slide.setDuration(SHELF_SLIDE_MS)
         self.shelf_slide.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-        # ---- My playlists, Followed, Genres
-        self.own_list = QListWidget()
-        self.own_list.setAccessibleName("My playlists")
-        self.own_list.setIconSize(QSize(COVER_ICON, COVER_ICON))
-        self.own_list.itemClicked.connect(self.open_playlist)
-        self.own_list.itemActivated.connect(self.open_playlist)
-        self.own_list.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
-        self.own_list.addAction(QAction("My YouTube channel…", self.own_list, triggered=lambda: self.ask_channel()))
-        self.no_channel = QWidget()  # instead of the list while there is no channel
+        # ---- My playlists, Followed, Genres: sleeves
+        self.followed_ids: set[str] = set()  # ids of the followed playlists, as last saved
+        self.counts: dict[str, int | None] = {}  # playlist id -> track count, None: not found
+        self.counting: set[str] = set()  # ids whose count is being fetched
+        self.own_list = Sleeves("My playlists", self.covers.cover, self.sleeve_line, self._own_menu)
+        self.own_list.chosen.connect(self.open_playlist)
+        self.no_channel = QWidget()  # instead of the sleeves while there is no channel
         hint = QVBoxLayout(self.no_channel)
         hint.addStretch(1)
         hint.addWidget(QLabel(NO_CHANNEL), 0, Qt.AlignmentFlag.AlignHCenter)
@@ -612,59 +615,46 @@ class Window(QMainWindow):
         own.addWidget(self.own_list)
         own.addWidget(self.no_channel)
 
-        self.followed = QListWidget()
-        self.followed.setAccessibleName("Followed playlists")
-        self.followed.setIconSize(QSize(COVER_ICON, COVER_ICON))
-        self.followed.itemClicked.connect(self.open_followed)
-        self.followed.itemActivated.connect(self.open_followed)
-        self.followed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.followed.customContextMenuRequested.connect(self.followed_menu)
+        self.followed = Sleeves("Followed playlists", self.covers.cover, self.sleeve_line, self._playlist_menu,
+                                follow=True, followed_of=self.is_followed)
+        self.followed.chosen.connect(self.open_followed)
+        self.followed.follow_clicked.connect(lambda item: self.toggle_follow(item.data(PLAYLIST)))
         self.followed_page = self.followed
         self.show_followed()
 
-        self.genres = QListWidget()
+        # the genres above the panel, the chosen one in honey; their playlists in the panel
+        self.genres = QWidget()
         self.genres.setAccessibleName("Genres")
-        self.genres.addItems(yt.GENRES)
-        self.genres.itemClicked.connect(lambda item: self.open_genre(item.text()))
-        self.genres.itemActivated.connect(lambda item: self.open_genre(item.text()))
+        flow = FlowLayout(self.genres, spacing=GENRE_GAP)
+        flow.setContentsMargins(10, 0, 10, 0)
+        self.genre_buttons: dict[str, QPushButton] = {}
+        for genre in yt.GENRES:
+            button = theme.kind(QPushButton(genre.replace("&", "&&")), theme.GENRE)  # "&" is no shortcut
+            button.setCheckable(True)
+            button.clicked.connect(lambda _=False, g=genre: self.open_genre(g))
+            self.genre_buttons[genre] = button
+            flow.addWidget(button)
         self.genre_field = QLineEdit(placeholderText="Other genre, then Enter")
+        self.genre_field.setAccessibleName("Other genre")
         self.genre_field.setClearButtonEnabled(True)
         self.genre_field.returnPressed.connect(lambda: self.open_genre(self.genre_field.text()))
         self.extra_field = QLineEdit(placeholderText="Extra words: 2026, melodic …")
+        self.extra_field.setAccessibleName("Extra words")
         self.extra_field.setClearButtonEnabled(True)
         self.extra_field.setText(self.settings.value("genre_extra", "", type=str))
         self.extra_field.textChanged.connect(lambda text: self.settings.setValue("genre_extra", text))
         self.extra_field.returnPressed.connect(self._reopen_genre)
+        for field in (self.genre_field, self.extra_field):
+            field.setFixedWidth(GENRE_FIELD)
+            flow.addWidget(field)
+        self.genres.hide()
 
-        self.results = QTableWidget(0, 3)
-        self.results.setAccessibleName("Playlists of the genre")
-        self.results.setHorizontalHeaderLabels(["Playlist", "Channel", "Tracks"])
-        self.results.verticalHeader().hide()
-        self.results.setIconSize(QSize(COVER_ICON, COVER_ICON))
-        self.results.setShowGrid(False)
-        self.results.setAlternatingRowColors(True)
-        self.results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.results.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.results.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.results.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.results.setColumnWidth(1, 220)
-        self.results.setColumnWidth(2, 70)
-        self.results.clicked.connect(lambda index: self.open_genre_playlist(index.row()))
-        self.results.activated.connect(lambda index: self.open_genre_playlist(index.row()))
-        self.results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.results.customContextMenuRequested.connect(self.results_menu)
-        self.genre_page = QWidget()
-        genre_row = QHBoxLayout(self.genre_page)
-        genre_row.setContentsMargins(0, 0, 0, 0)
-        genre_row.setSpacing(12)
-        genre_side = QVBoxLayout()
-        genre_side.addWidget(self.genres, 1)
-        genre_side.addWidget(self.genre_field)
-        genre_side.addWidget(self.extra_field)
-        genre_row.addLayout(genre_side)
-        genre_row.addWidget(self.results, 1)
-        for widget in (self.genres, self.genre_field, self.extra_field):
-            widget.setFixedWidth(GENRE_COLUMN)
+        self.results = Sleeves("Playlists of the genre", self.covers.cover, self.sleeve_line, self._playlist_menu,
+                               follow=True, followed_of=self.is_followed)
+        self.results.chosen.connect(lambda item: self.open_genre_playlist(self.results.row(item)))
+        self.results.follow_clicked.connect(lambda item: self.toggle_follow(item.data(PLAYLIST)))
+        self.results.set_note(PICK_GENRE)
+        self.genre_page = self.results
 
         # ---- the tracks
         self.table = TrackTable(self.file_of_row, lambda row: self.tracks[row], self._dragging)
@@ -765,6 +755,7 @@ class Window(QMainWindow):
         layout.setSpacing(12)
         layout.addLayout(top)
         layout.addWidget(self.shelf_box)
+        layout.addWidget(self.genres)
         layout.addWidget(panel, 1)
         self.setCentralWidget(central)
         self._fit_size()
@@ -800,6 +791,7 @@ class Window(QMainWindow):
         if place is not None:
             self.settings.setValue("tab", place)
         self._show_shelf(place == "crates" or self.drag_shelf)
+        self.genres.setVisible(place == "genres")
 
     def show_tab(self, place: str, focus=False):
         """A tab with what it shows first: the open crate, the playlists, the genres."""
@@ -813,8 +805,9 @@ class Window(QMainWindow):
             self._show_page({"playlists": self.own_page, "followed": self.followed_page,
                              "genres": self.genre_page}[place])
         if focus:  # by keyboard: into the tab's list
+            chosen = self.genre_buttons.get(self.genre_chosen, self.genre_buttons[yt.GENRES[0]])
             {"crates": self.shelf, "playlists": self.own_list, "followed": self.followed,
-             "genres": self.genres}[place].setFocus()
+             "genres": chosen}[place].setFocus()
 
     def _show_shelf(self, show: bool, slide=False):
         self.shelf_slide.stop()
@@ -849,11 +842,21 @@ class Window(QMainWindow):
         self.stack.setCurrentWidget(page)
         self.title.set_colour(HONEY if page is self.genre_page else FOG)
         self.refresh()
+        if page is self.own_page and self.own_list.isVisibleTo(page):
+            self.load_counts(self.own_list.playlists())
+        elif page is self.followed_page:
+            self.load_counts(self.followed.playlists())
 
     def back_to_list(self):
-        """ "← Playlists": back to the list the playlist was opened from."""
+        """ "← Playlists": back to the sleeves the playlist was opened from, scrolled as they were,
+        the focus on the one that was opened."""
         if self.back_page is not None and self.stack.currentWidget() is self.table:
-            self._show_page(self.back_page)
+            page = self.back_page
+            had_focus = self.table.hasFocus() or self.back.hasFocus()
+            self._show_page(page)
+            sleeves = self.own_list if page is self.own_page else page
+            if had_focus and sleeves.isVisibleTo(page):
+                sleeves.setFocus()
 
     def _page_title(self, page) -> tuple[str, str]:
         if page is self.own_page:
@@ -866,10 +869,10 @@ class Window(QMainWindow):
         if page is self.followed_page:
             count = self.followed.count()
             if not count:
-                return "Followed", "None yet: open a playlist from Genres or paste a link, then Follow"
+                return "Followed", "No playlists yet"
             return "Followed", f"{count} playlist{'' if count == 1 else 's'} from other channels"
         if not self.genre_heading:
-            return "Genres", "Pick a genre, or type one"
+            return "Genres", "Pick a genre"
         count = len(self.genre_playlists)
         return self.genre_heading, self.genre_note or f"{count} playlist{'' if count == 1 else 's'} from other channels"
 
@@ -1249,25 +1252,24 @@ class Window(QMainWindow):
         self.own_list.setVisible(own)
         self.no_channel.setVisible(not own)  # says so, with a button to set it
         if not own:
-            self.own_list.clear()
+            self.own_list.set_playlists([])
             self._update_title()
             return
 
         def done(out):
             self.playlists_process = None
-            self.own_list.clear()
-            for playlist in yt.parse_playlists(out):
-                item = QListWidgetItem(self.covers.icon(playlist, COVER_ICON), playlist.title)
-                item.setData(Qt.ItemDataRole.UserRole, playlist)
-                self.own_list.addItem(item)
-            self.fetch_thumbnails()
+            playlists = yt.parse_playlists(out)
+            self.own_list.set_note("" if playlists else f"No playlists on {yt.channel_name(self.channel)}")
+            self._fill(self.own_list, playlists)
             self._update_title()
 
         def failed(message):
             self.playlists_process = None
             self.statusBar().showMessage(f"Could not load playlists: {message}")
+            self.own_list.set_note(f"Could not load your playlists: {message}", error=True)
             self._update_title()
 
+        self.own_list.set_note("Loading your playlists …")
         self.playlists_process = self._run(yt.list_args(self.channel, self.cookie_browser), done, failed)
         self._update_title()
 
@@ -1285,17 +1287,10 @@ class Window(QMainWindow):
         if self.mixxx.load():
             self.index.sync(self.mixxx)
 
-    def _select_only(self, keep=None):
-        for side in (self.own_list, self.followed, self.genres):
-            if side is not keep:
-                side.clearSelection()
-                side.setCurrentItem(None)
-
     def open_playlist(self, item):
-        playlist = item.data(Qt.ItemDataRole.UserRole)
+        playlist = item.data(PLAYLIST)
         if playlist is None:
             return
-        self._select_only(self.own_list)
         self._set_tab("playlists")
         self._load_tracks(playlist.url, playlist.title, playlist, back=self.own_page)
 
@@ -1303,7 +1298,6 @@ class Window(QMainWindow):
         text = self.search.text().strip()
         if not text:
             return
-        self._select_only()
         seed = self.file_seed(text)
         if seed is not None:
             self.open_radio(seed)
@@ -1324,11 +1318,7 @@ class Window(QMainWindow):
 
     def _own_playlist(self, url) -> yt.Playlist | None:
         wanted = yt.Playlist("", url).id
-        for row in range(self.own_list.count()):
-            playlist = self.own_list.item(row).data(Qt.ItemDataRole.UserRole)
-            if playlist is not None and playlist.id == wanted:
-                return playlist
-        return None
+        return next((p for p in self.own_list.playlists() if p.id == wanted), None)
 
     # ---- followed playlists -------------------------------------------------
 
@@ -1343,7 +1333,11 @@ class Window(QMainWindow):
         self.settings.setValue("followed", json.dumps([p.to_dict() for p in playlists]))
         self.settings.sync()
         self.show_followed()
+        self.results.refresh()  # "Follow" / "Following" on the genre's sleeves
         self._show_follow_button()
+
+    def is_followed(self, playlist: yt.Playlist) -> bool:
+        return playlist is not None and playlist.id in self.followed_ids
 
     def followed_playlist(self, url) -> yt.Playlist | None:
         wanted = yt.Playlist("", url).id
@@ -1369,20 +1363,29 @@ class Window(QMainWindow):
             self.follow(playlist)
 
     def show_followed(self):
-        selected = self.followed.currentItem()
-        selected = selected.data(Qt.ItemDataRole.UserRole).id if selected else None
-        self.followed.clear()
-        for playlist in self.followed_playlists():
-            item = QListWidgetItem(self.covers.icon(playlist, COVER_ICON), playlist.title)
-            tip = " · ".join(filter(None, [playlist.channel, playlist.genre]))
-            item.setToolTip(tip or playlist.url)
-            item.setData(Qt.ItemDataRole.UserRole, playlist)
-            self.followed.addItem(item)
-            if playlist.id == selected:
-                self.followed.setCurrentItem(item)
-        self.fetch_thumbnails()
+        playlists = self.followed_playlists()
+        self.followed_ids = {p.id for p in playlists}
+        self.followed.set_note(NO_FOLLOWED)
+        self._fill(self.followed, playlists)
         if hasattr(self, "title"):  # not while the window is built
             self._update_title()
+
+    def _fill(self, sleeves: Sleeves, playlists):
+        """Playlists into a grid of sleeves; their thumbnails, and their counts if it shows."""
+        sleeves.set_playlists(playlists)
+        self.fetch_thumbnails()
+        if hasattr(self, "stack") and self.stack.currentWidget() in (sleeves, sleeves.parentWidget()):
+            self.load_counts(playlists)
+
+    def sleeve_line(self, playlist: yt.Playlist) -> str:
+        """Under a sleeve's title: its channel and how many tracks ("…" while not known, "?" if
+        that could not be found)."""
+        if playlist.id in self.counts:
+            count = self.counts[playlist.id]
+            tracks = "? tracks" if count is None else f"{count} track{'' if count == 1 else 's'}"
+        else:
+            tracks = "… tracks"
+        return f"{playlist.channel}, {tracks}" if playlist.channel else tracks
 
     def _followed_thumbnail(self, playlist: yt.Playlist):
         """A followed playlist saved without its picture (before ytcrate had covers) gets it now."""
@@ -1396,13 +1399,7 @@ class Window(QMainWindow):
 
     def showing_playlists(self) -> list[yt.Playlist]:
         """The playlists in the lists: own, followed, the last genre results."""
-        found = []
-        for widget in (self.own_list, self.followed):
-            for row in range(widget.count()):
-                playlist = widget.item(row).data(Qt.ItemDataRole.UserRole)
-                if isinstance(playlist, yt.Playlist):
-                    found.append(playlist)
-        return found + list(self.genre_playlists)
+        return [*self.own_list.playlists(), *self.followed.playlists(), *self.genre_playlists]
 
     def fetch_thumbnails(self):
         """Load the thumbnails of the playlists that show, in the background, a few at a time:
@@ -1442,21 +1439,12 @@ class Window(QMainWindow):
         process.start(program, first)
 
     def show_covers(self):
-        """Thumbnails came in: the playlists' icons again."""
-        for widget in (self.own_list, self.followed):
-            for row in range(widget.count()):
-                item = widget.item(row)
-                playlist = item.data(Qt.ItemDataRole.UserRole)
-                if isinstance(playlist, yt.Playlist):
-                    item.setIcon(self.covers.icon(playlist, COVER_ICON))
-        for row, playlist in enumerate(self.genre_playlists):
-            item = self.results.item(row, 0)
-            if item is not None:
-                item.setIcon(self.covers.icon(playlist, COVER_ICON))
+        """Thumbnails or track counts came in: the sleeves again."""
+        for sleeves in (self.own_list, self.followed, self.results):
+            sleeves.refresh()
 
     def open_followed(self, item):
-        playlist = item.data(Qt.ItemDataRole.UserRole)
-        self._select_only(self.followed)
+        playlist = item.data(PLAYLIST)
         self._set_tab("followed")
         self._load_tracks(playlist.url, playlist.title, playlist, back=self.followed_page)
 
@@ -1471,7 +1459,23 @@ class Window(QMainWindow):
                 "Click to unfollow (files stay)" if followed else "Keep this playlist under Followed"
             )
 
-    def _playlist_menu(self, playlist, widget, position):
+    def _own_menu(self, playlist, point):
+        self.own_menu_for(playlist).exec(point)
+
+    def own_menu_for(self, playlist) -> QMenu:
+        """Right-click in My playlists."""
+        menu = QMenu(self)
+        menu.addAction("My YouTube channel…", lambda: self.ask_channel())
+        if playlist is not None:
+            menu.addAction("Open on YouTube", lambda: QDesktopServices.openUrl(QUrl(playlist.url)))
+        return menu
+
+    def _playlist_menu(self, playlist, point):
+        if playlist is not None:
+            self.playlist_menu_for(playlist).exec(point)
+
+    def playlist_menu_for(self, playlist) -> QMenu:
+        """Right-click on a sleeve of another channel's playlist."""
         menu = QMenu(self)
         if self.followed_playlist(playlist.url):
             menu.addAction("Unfollow", lambda: self.unfollow(playlist))
@@ -1481,17 +1485,7 @@ class Window(QMainWindow):
         folder = self.music / yt.FOLLOWED_FOLDER / yt.folder_name(playlist.title)
         if folder.is_dir():
             menu.addAction("Open folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
-        menu.exec(widget.viewport().mapToGlobal(position))
-
-    def followed_menu(self, position):
-        item = self.followed.itemAt(position)
-        if item is not None:
-            self._playlist_menu(item.data(Qt.ItemDataRole.UserRole), self.followed, position)
-
-    def results_menu(self, position):
-        row = self.results.rowAt(position.y())
-        if 0 <= row < len(self.genre_playlists):
-            self._playlist_menu(self.genre_playlists[row], self.results, position)
+        return menu
 
     # ---- crates ---------------------------------------------------------------
 
@@ -1579,7 +1573,6 @@ class Window(QMainWindow):
         if crate is None:
             return
         self._stop_listing()
-        self._select_only()
         self._set_tab("crates")
         self.current = None
         self.crate = crate
@@ -1836,12 +1829,16 @@ class Window(QMainWindow):
         if not genre.strip():
             return
         genre = genre.strip()
+        genre = next((known for known in yt.GENRES if known.casefold() == genre.casefold()), genre)  # typed
         query = yt.genre_query(genre, self.extra_field.text())
-        self._select_only(self.genres)
+        for name, button in self.genre_buttons.items():  # the chosen one in honey
+            button.setChecked(name == genre)
+        self.genre_chosen = genre
         self._stop_genre()
         self._set_tab("genres")
         self.genre_heading = query
         self.genre_note = "Looking for playlists …"
+        self.genre_error = False
         self.show_playlists([])
         self._show_page(self.genre_page)  # only here: the results that come in later fill it, wherever you are
 
@@ -1852,11 +1849,12 @@ class Window(QMainWindow):
                 playlist.genre = genre
             self.genre_note = "" if playlists else "No playlists found"
             self.show_playlists(playlists)
-            self.load_counts()
+            self.load_counts(playlists)
 
         def failed(message):
             self.genre_process = None
-            self.genre_note = message
+            self.genre_note, self.genre_error = message, True
+            self.results.set_note(message, error=True)
             if self.stack.currentWidget() is self.genre_page:
                 self._update_title()
 
@@ -1864,64 +1862,59 @@ class Window(QMainWindow):
 
     def _reopen_genre(self):
         """Enter in the extra words field: search the selected genre again."""
-        genre = self.genres.currentItem()
         if self.genre_field.text().strip():
             self.open_genre(self.genre_field.text())
-        elif genre is not None:
-            self.open_genre(genre.text())
+        elif self.genre_chosen:
+            self.open_genre(self.genre_chosen)
 
     def _stop_genre(self):
         for process in [self.genre_process, *self.count_processes]:
             _kill(process)
         self.genre_process = None
         self.count_processes = []
+        self.counting.clear()  # what was not counted yet is asked again when it shows
 
     def show_playlists(self, playlists):
         """The genre's playlists into the results; the page shows them only if it is open (a search
         that ends after another tab or a playlist was opened leaves those where they are)."""
         self.genre_playlists = playlists
+        self.results.set_note(self.genre_note, error=self.genre_error)
+        self.results.set_playlists(playlists)
+        self.fetch_thumbnails()
         if self.stack.currentWidget() is self.genre_page:
             self._update_title()
-        self.results.setRowCount(len(playlists))
-        for row, playlist in enumerate(playlists):
-            for column, text in enumerate((playlist.title, playlist.channel, "…")):
-                self.results.setItem(row, column, QTableWidgetItem(text))
-            self.results.item(row, 0).setToolTip(playlist.url)
-            self.results.item(row, 0).setIcon(self.covers.icon(playlist, COVER_ICON))
-            self.results.item(row, 2).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self._show_count(row)
-        self.fetch_thumbnails()
 
-    def _show_count(self, row):
-        count = self.genre_playlists[row].count
-        self.results.item(row, 2).setText("…" if count is None else str(count))
-
-    def load_counts(self):
-        """Fill in the track counts, a few yt-dlp runs in parallel."""
-        playlists = self.genre_playlists
-        size = -(-len(playlists) // COUNT_PROCESSES)  # rounded up
-        for start in range(0, len(playlists), size or 1):
-            self._load_counts(playlists[start : start + size])
+    def load_counts(self, playlists):
+        """Fill in the track counts not known yet, a few yt-dlp runs in parallel; each one shows
+        as it comes in."""
+        wanted = [p for p in dict((p.id, p) for p in playlists).values()
+                  if p.id not in self.counts and p.id not in self.counting]
+        size = -(-len(wanted) // COUNT_PROCESSES)  # rounded up
+        for start in range(0, len(wanted), size or 1):
+            self._load_counts(wanted[start : start + size])
 
     def _load_counts(self, playlists):
         process = QProcess(self)
-        rows = {p.id: row for row, p in enumerate(self.genre_playlists)}
+        ids = {p.id for p in playlists}
+        self.counting |= ids
 
         def read():
             while process.canReadLine():
                 found = yt.parse_count(bytes(process.readLine()).decode("utf-8", "replace"))
-                if found and found[0] in rows:
-                    row = rows[found[0]]
-                    self.genre_playlists[row].count = found[1]
-                    self._show_count(row)
+                if found and found[0] in ids:
+                    self.counts[found[0]] = found[1]
+                    self.counting.discard(found[0])
+                    self.show_covers()
 
         def finished(*_):
             read()
             if process in self.count_processes:
                 self.count_processes.remove(process)
-            for playlist in playlists:  # not found or failed
-                if playlist.count is None and playlist.id in rows:
-                    self.results.item(rows[playlist.id], 2).setText("?")
+            for pid in ids:  # not found or failed: "?"
+                if pid not in self.counts:
+                    self.counts[pid] = None
+                self.counting.discard(pid)
+            self.show_covers()
             process.deleteLater()
 
         process.readyReadStandardOutput.connect(read)
@@ -2083,7 +2076,6 @@ class Window(QMainWindow):
             seed = self.file_seed(path)
             if seed is not None:
                 event.acceptProposedAction()
-                self._select_only()
                 self.open_radio(seed)
                 return
 

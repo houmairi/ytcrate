@@ -43,7 +43,7 @@ def test_tabs_by_mouse_and_keyboard(window):
     window.tab_buttons["genres"].click()
     assert window.place == "genres" and window.stack.currentWidget() is window.genre_page
     assert not window.shelf_box.isVisibleTo(window) and window.title.colour == titleblock.HONEY
-    assert heading(window) == "Genres | Pick a genre, or type one"
+    assert heading(window) == "Genres | Pick a genre"
     assert [b.isChecked() for b in window.tab_buttons.values()] == [False, False, False, True]
 
     QTest.keyClick(window.search, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)  # Ctrl+3: Followed
@@ -234,7 +234,7 @@ def test_a_genre_search_that_ends_late_leaves_the_other_tab_alone(window):
     assert window.stack.currentWidget() is window.table and heading(window).startswith("Open | 2 tracks")
     assert window.shelf_box.isVisibleTo(window)
     window.show_tab("genres")  # the results are there when you come back
-    assert window.results.rowCount() == 25 and heading(window) == "House | 25 playlists from other channels"
+    assert window.results.count() == 25 and heading(window) == "House | 25 playlists from other channels"
 
     # a playlist opened while the genre is still being searched keeps loading and shows
     window.follow(window.genre_playlists[0])
