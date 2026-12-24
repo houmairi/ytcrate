@@ -29,12 +29,29 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "BULK_PAUSE_MS", 10)
     monkeypatch.setattr(app_module, "RETRY_PAUSE_MS", 10)
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "calls.jsonl"))
+    monkeypatch.setattr(app_module, "data_folder", tmp_path / "data")  # thumbnails go there
+    monkeypatch.setattr(app_module, "thumbs_command", lambda folder, urls: [
+        sys.executable, str(Path(__file__).with_name("fake_thumbs.py")), str(folder), *urls])
+    monkeypatch.setenv("FAKE_THUMB", str(thumb_picture(qt, tmp_path / "thumb.png")))
     music = tmp_path / "music"
     music.mkdir()
     window = make_window(qt, tmp_path)
     yield window
     window.close()
     assert not window.temp.exists()
+
+
+def thumb_picture(qt, file, size=(160, 90)):
+    """A YouTube-like thumbnail: honey in the middle, fog left and right (cropped away)."""
+    from PySide6.QtGui import QColor, QImage, QPainter
+    image = QImage(*size, QImage.Format.Format_RGB32)
+    image.fill(QColor("#a9cdd3"))
+    painter = QPainter(image)
+    side = min(size)
+    painter.fillRect((size[0] - side) // 2, (size[1] - side) // 2, side, side, QColor("#e0a557"))
+    painter.end()
+    image.save(str(file))
+    return file
 
 
 def make_window(qt, tmp_path):
@@ -1293,3 +1310,109 @@ def test_users_own_ytdlp_gets_a_hint(window, monkeypatch):
     assert window.ytdlp_update is None
     assert "yt-dlp 2025.01.01 may be too old" in window.statusBar().currentMessage()
     assert "yt-dlp -U" in window.statusBar().currentMessage()
+
+
+def icon_colour(item) -> str:
+    """The colour in the middle of a list item's cover."""
+    image = item.icon().pixmap(app_module.COVER_ICON).toImage()
+    return image.pixelColor(image.width() // 2, image.height() // 2).name()
+
+
+def drawing_colour(playlist) -> str:
+    from ytcrate import covers
+    image = covers.drawing_image(covers.drawing_for(playlist.id), app_module.COVER_ICON)
+    return image.pixelColor(image.width() // 2, image.height() // 2).name()
+
+
+def test_playlists_show_thumbnails_loaded_in_the_background(window, tmp_path):
+    from ytcrate import theme, thumbs
+    window.set_channel("@Someone")
+    window.wait(lambda: window.playlists_process is None)
+    good, lost = (window.sidebar.item(row) for row in range(2))
+    playlists = [item.data(Qt.ItemDataRole.UserRole) for item in (good, lost)]
+    assert all(p.thumbnail.startswith("https://i.ytimg.com/") for p in playlists)
+    # the list is there at once, with drawings; the thumbnails come later
+    assert window.thumb_process is not None
+    assert [icon_colour(item) for item in (good, lost)] == [drawing_colour(p) for p in playlists]
+    window.wait(lambda: window.thumb_process is None)
+    assert icon_colour(good) == theme.HONEY  # the middle of the thumbnail
+    assert icon_colour(lost) == drawing_colour(playlists[1])  # no internet for it: its drawing
+    assert playlists[1].thumbnail in window.covers.failed
+    folder = tmp_path / "data" / "covers"
+    assert [f.name for f in folder.iterdir()] == [thumbs.file_name(playlists[0].thumbnail)]
+
+    window.load_playlists()  # nothing loads twice, nor what failed
+    window.wait(lambda: window.playlists_process is None)
+    assert window.thumb_process is None
+    window.close()
+    again = make_window(QApplication.instance(), tmp_path)  # kept after a restart
+    try:
+        again.wait(lambda: again.playlists_process is None)
+        assert icon_colour(again.sidebar.item(0)) == theme.HONEY
+    finally:
+        again.close()
+
+
+def test_genre_results_and_followed_playlists_show_thumbnails(window, tmp_path, monkeypatch):
+    from ytcrate import theme
+    monkeypatch.setattr(app_module, "THUMB_BATCH", 10)  # 25 results: three runs one after another
+    window.open_genre("House")
+    window.wait(lambda: window.genre_playlists and not window.count_processes)
+    window.wait(lambda: window.thumb_process is None)
+    assert {icon_colour(window.results.item(row, 0)) for row in range(25)} == {theme.HONEY}
+    assert len(list((tmp_path / "data" / "covers").iterdir())) == 25
+
+    window.follow(window.genre_playlists[3])
+    assert window.followed_playlists()[0].thumbnail == window.genre_playlists[3].thumbnail
+    assert icon_colour(window.followed.item(0)) == theme.HONEY
+
+    # followed before ytcrate had covers: the picture comes when it is opened
+    window.settings.setValue("followed", json.dumps(
+        [{"url": "https://www.youtube.com/playlist?list=PLold", "title": "Old"}]))
+    window.show_followed()
+    old = window.followed.item(0)
+    assert icon_colour(old) == drawing_colour(old.data(Qt.ItemDataRole.UserRole))
+    window.open_followed(old)
+    window.wait(lambda: window.tracks and window.thumb_process is None)
+    assert window.followed_playlists()[0].thumbnail == "https://i.ytimg.com/pl_c/goodPLold/b.jpg"
+    assert icon_colour(window.followed.item(0)) == theme.HONEY
+
+
+def test_a_helper_that_does_not_start_leaves_the_drawings(window, monkeypatch):
+    monkeypatch.setattr(app_module, "thumbs_command", lambda folder, urls: ["/nonexistent/helper"])
+    window.set_channel("@Someone")
+    window.wait(lambda: window.playlists_process is None and window.thumb_process is None)
+    for row in range(2):
+        item = window.sidebar.item(row)
+        assert icon_colour(item) == drawing_colour(item.data(Qt.ItemDataRole.UserRole))
+    assert len(window.covers.failed) == 2  # not tried again and again
+
+
+def test_crate_covers_stay_after_rename_and_restart(window, tmp_path):
+    from ytcrate import covers, theme
+    first = window.new_crate("First", tracks=tracks(1))
+    empty = window.new_crate("Empty")
+    drawings = window.covers.crate_drawings()
+    assert drawings == {"First": covers.DRAWINGS[0], "Empty": covers.DRAWINGS[1]}
+    items = {window.crate_list.item(r).text(): window.crate_list.item(r) for r in range(2)}
+    assert icon_colour(items["Empty"]) == theme.CREAM  # plain cream while empty
+    image = covers.drawing_image(covers.DRAWINGS[0], app_module.COVER_ICON)
+    assert icon_colour(items["First"]) == image.pixelColor(image.width() // 2, image.height() // 2).name()
+
+    window.rename_crate("First", "Friday")
+    assert window.covers.crate_drawings() == {"Friday": covers.DRAWINGS[0], "Empty": covers.DRAWINGS[1]}
+    window.add_to_crate("Empty", tracks(2))
+    assert icon_colour(window.crate_list.item(0)) != theme.CREAM  # "Empty" comes first, not empty now
+    window.close()
+    again = make_window(QApplication.instance(), tmp_path)
+    try:
+        assert again.covers.crate_drawings() == {"Friday": covers.DRAWINGS[0], "Empty": covers.DRAWINGS[1]}
+        again.delete_crate("Friday", ask=False)
+        assert again.covers.crate_drawings() == {"Empty": covers.DRAWINGS[1]}
+        assert again.new_crate("Next").name == "Next"
+        assert again.covers.crate_drawing("Next") == covers.DRAWINGS[0]  # the freed one
+        (again.music / "Playlists" / "Next.m3u").unlink()  # deleted outside ytcrate
+        again.reload()
+        assert again.covers.crate_drawings() == {"Empty": covers.DRAWINGS[1]}
+    finally:
+        again.close()

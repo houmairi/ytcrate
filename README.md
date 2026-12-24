@@ -80,9 +80,15 @@ change, `python3 packaging/make_icons.py` draws the icon files kept in the repos
   says how (`yt-dlp -U`, pip, winget, brew).
 - yt-dlp needs a **JavaScript runtime** for YouTube: [Deno](https://deno.com)
   or [Node.js](https://nodejs.org). ytcrate says so when neither is installed.
+- **Covers:** playlists show their thumbnail, which ytcrate loads from
+  YouTube's image servers (`i.ytimg.com`, over https, at most 2 MB each) in the
+  background and keeps in its data folder (`covers/`, at most 50 MB, the oldest
+  go first). Until a thumbnail is there, or without internet, a playlist shows
+  one of ytcrate's own drawings; crates always do (an empty crate is plain
+  cream).
 - Everything runs on your computer: no server, no account, no telemetry. ytcrate
-  only talks to YouTube (through yt-dlp), to GitHub for its own updates and,
-  once you confirm, for yt-dlp.
+  only talks to YouTube (through yt-dlp, and for the playlist thumbnails), to
+  GitHub for its own updates and, once you confirm, for yt-dlp.
 
 - **My playlists** are the playlists of your own YouTube channel. At the first
   start ytcrate asks for it once: its `@handle` (e.g. `@Roktoru`), a link to the

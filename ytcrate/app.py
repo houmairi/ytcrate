@@ -22,7 +22,9 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
 )
 
-from . import crates, index, mix, mixxx_sync, rekordbox, release, system, theme, tracklist, update, yt, ytdlp_fetch
+from . import (
+    covers, crates, index, mix, mixxx_sync, rekordbox, release, system, theme, thumbs, tracklist, update, yt, ytdlp_fetch,
+)
 from .library import (
     MARK, Library, bpm_text, is_audio, own_tags, read_tags, real_genre, set_tags, video_id, whole_bpm, write_own,
 )
@@ -35,6 +37,8 @@ BULK = 5  # from this many waiting tracks on, pause between downloads ...
 BULK_PAUSE_MS = 3000  # ... so that YouTube does not block us
 ANALYSE_MAX = 20 * 60  # seconds; longer ones are DJ sets, without one BPM and key
 COUNT_PROCESSES = 4  # parallel yt-dlp runs that fetch playlist track counts
+COVER_ICON = 24  # pixels: covers in the playlist and crate lists
+THUMB_BATCH = 12  # thumbnails per helper run (thumbs.py loads a few of them at a time)
 RED, GREY = QColor(theme.ERROR), QColor(theme.MUTED)  # errors, hints
 MIME_TRACKS = "application/x-ytcrate-tracks"  # rows dragged onto a crate: JSON of the tracks
 MIXXX_SYNC_MS = 3000  # crates changed or Mixxx open: try to write them into Mixxx this often
@@ -456,6 +460,8 @@ class Window(QMainWindow):
         self.paused = False  # between two bulk downloads
         self.to_analyse: deque[yt.Track] = deque()  # BPM and key wanted; the first one is running
         self.analysis: QProcess | None = None
+        self.covers = covers.Covers(settings, covers_folder())
+        self.thumb_process: QProcess | None = None  # thumbs.py loading playlist thumbnails
         self.temp = Path(tempfile.mkdtemp(prefix="ytcrate-"))
         self._build()
         self.setAcceptDrops(True)  # a file from Mixxx or ~/Music: its similar tracks
@@ -554,12 +560,14 @@ class Window(QMainWindow):
         self.addToolBar(bar)
 
         self.sidebar = QListWidget()
+        self.sidebar.setIconSize(QSize(COVER_ICON, COVER_ICON))
         self.sidebar.itemClicked.connect(self.open_playlist)
         self.sidebar.itemActivated.connect(self.open_playlist)
         self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
         self.sidebar.addAction(QAction("My YouTube channel…", self.sidebar, triggered=lambda: self.ask_channel()))
 
         self.followed = QListWidget()
+        self.followed.setIconSize(QSize(COVER_ICON, COVER_ICON))
         self.followed.itemClicked.connect(self.open_followed)
         self.followed.itemActivated.connect(self.open_followed)
         self.followed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -567,6 +575,7 @@ class Window(QMainWindow):
         self.show_followed()
 
         self.crate_list = CrateList(self._dropped_on_crates)
+        self.crate_list.setIconSize(QSize(COVER_ICON, COVER_ICON))
         self.crate_list.itemClicked.connect(self.open_crate)
         self.crate_list.itemActivated.connect(self.open_crate)
         self.crate_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -608,6 +617,7 @@ class Window(QMainWindow):
         self.results = QTableWidget(0, 3)
         self.results.setHorizontalHeaderLabels(["Playlist", "Channel", "Tracks"])
         self.results.verticalHeader().hide()
+        self.results.setIconSize(QSize(COVER_ICON, COVER_ICON))
         self.results.setShowGrid(False)
         self.results.setAlternatingRowColors(True)
         self.results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1052,9 +1062,10 @@ class Window(QMainWindow):
             self.playlists_process = None
             self.sidebar.clear()
             for playlist in yt.parse_playlists(out):
-                item = QListWidgetItem(playlist.title)
+                item = QListWidgetItem(self.covers.icon(playlist, COVER_ICON), playlist.title)
                 item.setData(Qt.ItemDataRole.UserRole, playlist)
                 self.sidebar.addItem(item)
+            self.fetch_thumbnails()
 
         self.playlists_process = self._run(
             yt.list_args(self.channel, self.cookie_browser), done,
@@ -1160,13 +1171,84 @@ class Window(QMainWindow):
         selected = selected.data(Qt.ItemDataRole.UserRole).id if selected else None
         self.followed.clear()
         for playlist in self.followed_playlists():
-            item = QListWidgetItem(playlist.title)
+            item = QListWidgetItem(self.covers.icon(playlist, COVER_ICON), playlist.title)
             tip = " · ".join(filter(None, [playlist.channel, playlist.genre]))
             item.setToolTip(tip or playlist.url)
             item.setData(Qt.ItemDataRole.UserRole, playlist)
             self.followed.addItem(item)
             if playlist.id == selected:
                 self.followed.setCurrentItem(item)
+        self.fetch_thumbnails()
+
+    def _followed_thumbnail(self, playlist: yt.Playlist):
+        """A followed playlist saved without its picture (before ytcrate had covers) gets it now."""
+        saved = self.followed_playlists()
+        known = next((p for p in saved if p.id == playlist.id), None)
+        if known is not None and not known.thumbnail:
+            known.thumbnail = playlist.thumbnail
+            self._save_followed(saved)
+
+    # ---- covers ---------------------------------------------------------------
+
+    def showing_playlists(self) -> list[yt.Playlist]:
+        """The playlists in the lists: own, followed, the last genre results."""
+        found = []
+        for widget in (self.sidebar, self.followed):
+            for row in range(widget.count()):
+                playlist = widget.item(row).data(Qt.ItemDataRole.UserRole)
+                if isinstance(playlist, yt.Playlist):
+                    found.append(playlist)
+        return found + list(self.genre_playlists)
+
+    def fetch_thumbnails(self):
+        """Load the thumbnails of the playlists that show, in the background, a few at a time:
+        thumbs.py in a process of its own (the app has no QtNetwork). Never waited for."""
+        if self.thumb_process is not None:
+            return  # when it is done, the next ones
+        urls = self.covers.wanted(self.showing_playlists())[:THUMB_BATCH]
+        if not urls:
+            return
+        process = self.thumb_process = QProcess(self)
+        reported = set()
+
+        def read():
+            while process.canReadLine():
+                line = bytes(process.readLine()).decode("utf-8", "replace").rstrip("\r\n")
+                if line.startswith(thumbs.FAILED):
+                    url = line[len(thumbs.FAILED):].split(" ", 1)[0]
+                    self.covers.failed.add(url)
+                    reported.add(url)
+                elif line.startswith(thumbs.DONE):
+                    reported.add(line[len(thumbs.DONE):])
+                    self.show_covers()
+
+        def finished(*_):
+            if self.thumb_process is not process:
+                return
+            read()
+            self.thumb_process = None
+            self.covers.failed.update(set(urls) - reported)  # crashed, or never started
+            process.deleteLater()
+            self.fetch_thumbnails()
+
+        process.readyReadStandardOutput.connect(read)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(lambda e: e == QProcess.ProcessError.FailedToStart and finished())
+        program, *first = thumbs_command(self.covers.folder, urls)
+        process.start(program, first)
+
+    def show_covers(self):
+        """Thumbnails came in: the playlists' icons again."""
+        for widget in (self.sidebar, self.followed):
+            for row in range(widget.count()):
+                item = widget.item(row)
+                playlist = item.data(Qt.ItemDataRole.UserRole)
+                if isinstance(playlist, yt.Playlist):
+                    item.setIcon(self.covers.icon(playlist, COVER_ICON))
+        for row, playlist in enumerate(self.genre_playlists):
+            item = self.results.item(row, 0)
+            if item is not None:
+                item.setIcon(self.covers.icon(playlist, COVER_ICON))
 
     def open_followed(self, item):
         playlist = item.data(Qt.ItemDataRole.UserRole)
@@ -1219,6 +1301,8 @@ class Window(QMainWindow):
                     self.library.files[vid] = path
         if self.crate is not None:
             self.crate = self.crates.get(name)
+        if (self.music / crates.FOLDER).is_dir():  # not a music folder that is just not there
+            self.covers.keep_crates(self.crates)
         self.show_crates()
 
     def show_crates(self):
@@ -1234,6 +1318,7 @@ class Window(QMainWindow):
             crate = self.crates.get(item.text())
             if crate is not None:
                 item.setToolTip(f"{len(crate.tracks)} tracks · {crate.file}")
+                item.setIcon(self.covers.icon(crate, COVER_ICON))  # an empty crate: plain cream
                 if crate is self.crate and self.crate_list.currentItem() is not item:
                     self.crate_list.setCurrentItem(item)
 
@@ -1358,6 +1443,7 @@ class Window(QMainWindow):
         del self.crates[name]
         crate.file = file
         self.crates[crate.name] = crate
+        self.covers.rename_crate(name, crate.name)
         self.show_crates()
         self.crates_changed()
         if crate is self.crate:
@@ -1378,6 +1464,7 @@ class Window(QMainWindow):
             self.statusBar().showMessage(f"Could not delete {name}: {e}")
             return
         del self.crates[name]
+        self.covers.forget_crate(name)
         if crate is self.crate:
             self.crate = None
             self.heading.setText(f"Deleted crate {name} (files stay)")
@@ -1557,8 +1644,10 @@ class Window(QMainWindow):
             for column, text in enumerate((playlist.title, playlist.channel, "…")):
                 self.results.setItem(row, column, QTableWidgetItem(text))
             self.results.item(row, 0).setToolTip(playlist.url)
+            self.results.item(row, 0).setIcon(self.covers.icon(playlist, COVER_ICON))
             self.results.item(row, 2).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self._show_count(row)
+        self.fetch_thumbnails()
 
     def _show_count(self, row):
         count = self.genre_playlists[row].count
@@ -1631,10 +1720,13 @@ class Window(QMainWindow):
         def done(out):
             nonlocal heading
             self.listing = None
+            info = yt.parse_playlist_info(out, url) if playlist is not None else None
             if playlist is not None and not playlist.title:  # a pasted link
-                info = yt.parse_playlist_info(out, url)
                 playlist.title, playlist.channel = info.title, info.channel
                 heading = f"{info.title} ({info.channel})" if info.channel else info.title
+            if info is not None and info.thumbnail and not playlist.thumbnail:
+                playlist.thumbnail = info.thumbnail
+                self._followed_thumbnail(playlist)
             self.heading.setText(heading)
             title, followed = (playlist.title, playlist.followed) if playlist else (None, False)
             tracks = yt.parse_tracks(out, title, followed)
@@ -2275,7 +2367,7 @@ class Window(QMainWindow):
         processes = [
             *self.running.values(), self.listing, self.playlists_process,
             self.genre_process, *self.count_processes, *self.radio_processes,
-            self.analysis,
+            self.analysis, self.thumb_process,
             self.update_process,  # only the helper ends, a git it has started finishes its work
             self.ytdlp_update,
         ]
@@ -2329,6 +2421,16 @@ def sync_mixxx(music: Path, db: Path = index.MIXXX_DB) -> int:
         if result.changed else ", nothing changed"
     ))
     return 0
+
+
+def thumbs_command(folder: Path, urls: list[str]) -> list[str]:
+    """The helper that loads thumbnails (tests: a stand-in without network)."""
+    return system.helper("thumbs", str(folder), *urls)
+
+
+def covers_folder() -> Path:
+    """Where the playlist thumbnails are kept (thumbs.py): in ytcrate's data folder."""
+    return (data_folder or ytdlp_folder().parent) / "covers"
 
 
 def ytdlp_folder() -> Path:

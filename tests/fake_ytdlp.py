@@ -3,6 +3,7 @@
 
 Searches (ytsearch…) list 5 videos search00000…search00004 by "Finder". A channel's
 playlists page (…/@handle/playlists) lists 2 playlists "<handle> 1", "<handle> 2".
+Playlists come with thumbnails whose addresses tests/fake_thumbs.py knows.
 Downloads are real files (tests/audio.py) of the format asked for, with the title and
 artist of $FAKE_META. With $FAKE_LOG set, each call appends its arguments to that file as a JSON line."""
 import hashlib
@@ -31,14 +32,18 @@ if "-J" in args:
     if "search_query=" in urls[0]:  # playlist search: 25 playlists, one broken
         entries = [
             {"_type": "url", "id": pid, "url": f"https://www.youtube.com/playlist?list={pid}",
-             "title": f"Mix {n}", "channel": "Curator"}
+             "title": f"Mix {n}", "channel": "Curator",
+             "thumbnails": [{"url": f"https://i.ytimg.com/vi/good{n}/hq720.jpg", "width": 720, "height": 404}]}
             for n, pid in enumerate([f"PL{n:03d}" for n in range(24)] + ["PLbroken"])
         ]
     elif urls[0].endswith("/playlists"):  # a channel's own playlists
         handle = urls[0].split("/")[-2]
         entries = [
             {"_type": "url", "id": f"PL{handle}{n}", "url": f"https://www.youtube.com/playlist?list=PL{handle}{n}",
-             "title": f"{handle} {n}"}
+             "title": f"{handle} {n}",
+             # the first one's picture loads (tests/fake_thumbs.py), the second one's fails
+             "thumbnails": [{"url": f"https://i.ytimg.com/pl_c/{'good' if n == 1 else 'lost'}{handle}/a.jpg",
+                             "width": 480, "height": 480}]}
             for n in (1, 2)
         ]
     elif urls[0].startswith("ytsearch"):  # a search: 5 videos
@@ -59,7 +64,9 @@ if "-J" in args:
     elif "list=" in urls[0]:
         entries = [{"id": f"{n:011d}", "title": f"Track {n}"} for n in range(1, 4)]
         pid = urls[0].split("list=")[1]
-        print(json.dumps({"id": pid, "title": f"List {pid}", "channel": "Curator", "entries": entries}))
+        thumbnails = [{"url": f"https://i.ytimg.com/pl_c/good{pid}/b.jpg", "width": 480, "height": 480}]
+        print(json.dumps({"id": pid, "title": f"List {pid}", "channel": "Curator", "entries": entries,
+                          "thumbnails": thumbnails}))
         sys.exit()
     print(json.dumps({"entries": entries}))
     sys.exit()

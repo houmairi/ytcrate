@@ -386,3 +386,43 @@ def test_own_ytdlp_is_checked_every_few_days(tmp_path):
     assert yt.check_due(own, now + 4 * 86400)
     assert not yt.check_due(yt.Ytdlp("/usr/bin/yt-dlp", "2020.01.01"), now + 400 * 86400)  # the user's own
     assert not yt.check_due(None)
+
+
+# Thumbnails as yt-dlp lists them (2026-12-24): own playlists and a playlist's own header have
+# square pl_c pictures, genre results the first video's
+OWN = [{"url": f"https://i.ytimg.com/pl_c/PLx/studio_square_thumbnail.jpg?sqp={s}", "height": s, "width": s}
+       for s in (240, 480, 720)]
+GENRE = [{"url": "https://i.ytimg.com/vi/v/hq720.jpg?sqp=a", "height": 202, "width": 360},
+         {"url": "https://i.ytimg.com/vi/v/hq720.jpg?sqp=b", "height": 404, "width": 720}]
+
+
+def test_thumbnail_is_the_smallest_big_enough_one():
+    assert yt.thumbnail_url({"thumbnails": OWN}) == OWN[1]["url"]
+    assert yt.thumbnail_url({"thumbnails": GENRE}) == GENRE[1]["url"]
+    assert yt.thumbnail_url({"thumbnails": GENRE[:1]}) == GENRE[0]["url"]  # none big enough: the biggest
+    assert yt.thumbnail_url({"thumbnails": [{"url": "https://i.ytimg.com/a.jpg"},
+                                            {"url": "https://i.ytimg.com/b.jpg"}]}) == "https://i.ytimg.com/b.jpg"
+    evil = [{"url": "https://evil.example/a.jpg", "width": 480, "height": 480},
+            {"url": "http://i.ytimg.com/a.jpg", "width": 480, "height": 480}]
+    assert yt.thumbnail_url({"thumbnails": evil}) == ""
+    assert yt.thumbnail_url({}) == yt.thumbnail_url({"thumbnails": None}) == yt.thumbnail_url(None) == ""
+    assert yt.thumbnail_url({"thumbnails": ["x", {"url": 3}]}) == ""
+
+
+def test_all_three_lists_carry_thumbnails():
+    own = json.dumps({"entries": [{"id": "PLx", "url": "https://www.youtube.com/playlist?list=PLx",
+                                   "title": "Mine", "thumbnails": OWN}]})
+    assert yt.parse_playlists(own)[0].thumbnail == OWN[1]["url"]
+    genre = json.dumps({"entries": [{"url": "https://www.youtube.com/playlist?list=PLg", "title": "G",
+                                     "thumbnails": GENRE}]})
+    assert yt.parse_genre_playlists(genre)[0].thumbnail == GENRE[1]["url"]
+    header = json.dumps({"id": "PLx", "title": "Mine", "thumbnails": OWN, "entries": []})
+    assert yt.parse_playlist_info(header, "u").thumbnail == OWN[1]["url"]
+    assert yt.parse_playlists(json.dumps({"entries": [{"id": "PLy", "url": "u", "title": "t"}]}))[0].thumbnail == ""
+
+
+def test_followed_playlist_keeps_its_thumbnail():
+    playlist = yt.Playlist("Deep", "https://www.youtube.com/playlist?list=PLx", thumbnail=OWN[0]["url"])
+    assert yt.Playlist.from_dict(playlist.to_dict()).thumbnail == OWN[0]["url"]
+    assert "thumbnail" not in yt.Playlist("a", "u").to_dict()
+    assert yt.Playlist.from_dict({"url": "u", "thumbnail": "https://evil.example/a.jpg"}).thumbnail == ""
