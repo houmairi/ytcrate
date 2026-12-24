@@ -1152,9 +1152,11 @@ def test_ytdlp_setup_dialog(window, tmp_path, monkeypatch, on):
     if on == "dialog":
         assert dialog.result() == app_module.QDialog.DialogCode.Accepted
     else:  # in place: ready, the buttons gone
-        assert setup.ready.isVisibleTo(setup) and setup.ready.text() == "yt-dlp 2026.12.12 is ready"
+        found = yt.ytdlp_info()  # Windows: the fake binary does not run, its version stays unknown
+        assert setup.ready.isVisibleTo(setup) and setup.ready.text() == firststart.ready_text(found)
+        assert setup.ready.text() == ("yt-dlp 2026.12.12 is ready" if found.version else "yt-dlp is ready")
         assert not setup.download.isVisibleTo(setup) and not setup.error.isVisibleTo(setup)
-        assert window.statusBar().currentMessage().startswith("yt-dlp 2026.12.12 is set up")
+        assert window.statusBar().currentMessage().startswith(f"yt-dlp {found.version} is set up")
     qt.processEvents()
 
 
