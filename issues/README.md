@@ -23,7 +23,19 @@ and any DJ software as the player (Mixxx first, then Rekordbox and others).
 | 15 | [More DJ software: Serato, Traktor, Engine DJ, VirtualDJ, djay (decided)](15-more-dj-software.md) | 12 |
 | 16 | [Crates in Serato DJ Pro (.crate files)](16-serato-crates.md) | 15 |
 | 17 | [Crates in Traktor Pro (playlist NML)](17-traktor-nml.md) | 15 |
+| 18 | [Redesign: tortoiseshell, 50s/60s jazz sleeve (overview)](18-redesign.md) | – |
+| 19 | [Theme: colours, Jost, buttons, fields and menus](19-theme.md) | – |
+| 20 | [Track list: lines, status records, key chips](20-track-list.md) | 19 |
+| 21 | [Covers for crates and playlists](21-covers.md) | 19 |
+| 22 | [Window: tabs on top, crate shelf, title block](22-window.md) | 19, 21 |
+| 23 | [Playlists and genres as sleeves](23-playlist-sleeves.md) | 21, 22 |
+| 24 | [Track panel: the record with BPM and key, what mixes](24-track-panel.md) | 20, 22 |
+| 25 | [How the set moves: tempo and key on a dial](25-set-dial.md) | 22 |
+| 26 | [Search results and empty crates](26-search-empty.md) | 20, 22, 24 |
+| 27 | [First start on one screen](27-first-start.md) | 19 |
+| 28 | [New app icon](28-icon.md) | – |
 
 1-6 and 8-15 are done (15 is a decision: Serato and Traktor get their own
 issues, Engine DJ, VirtualDJ and djay use the rekordbox XML and the M3U files).
-Next: 16 and 17; 7 later.
+Next: the redesign, 19-28 (18 is its overview, the pictures are in `design/`),
+then 16 and 17; 7 later.
