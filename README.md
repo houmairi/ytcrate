@@ -55,6 +55,8 @@ Needs PySide6, [mutagen](https://github.com/quodlibet/mutagen) (tags; GPL-2+, e.
 (`pip install -r requirements.txt`). On Windows and macOS: `python -m ytcrate`.
 The app files are built by PyInstaller (`packaging/`, see
 `.github/workflows/build.yml`, which runs the tests on all three systems first).
+The app icon is `design/icon.svg` (`design/icon-small.svg` up to 32 px); after a
+change, `python3 packaging/make_icons.py` draws the icon files kept in the repository.
 
 ## How it works
 
