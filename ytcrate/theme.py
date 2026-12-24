@@ -52,6 +52,7 @@ BUTTON_HEIGHT = 38  # buttons and fields
 HEADER_HEIGHT = 32  # table header
 FOCUS = 2  # the ring around what has the keyboard focus
 TITLE_SIZE, COMPACT_TITLE_SIZE = 60, 30  # the name in a title block, normal and one line
+TRACK_NAME_SIZE = 26  # the selected track's title in the track panel
 
 # Text on ground: every pair is checked for a contrast of at least 4.5:1 (tests/test_theme.py)
 TEXT_PAIRS = [
@@ -242,6 +243,16 @@ QListWidget#sleeves::item, QListWidget#sleeves::item:hover, QListWidget#sleeves:
 QFrame#panel {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}
 QStatusBar#foot {{ background: transparent; border: 0; padding: 0 14px 4px; }}
 QFrame#titleBlock {{ border-top-left-radius: {PANEL_RADIUS}px; border-top-right-radius: {PANEL_RADIUS}px; }}
+QFrame#trackPanel {{ background: {PANEL}; border-radius: {PANEL_RADIUS}px; }}
+QLabel#trackName {{ font-size: {TRACK_NAME_SIZE}px; font-weight: 500; }}
+QLabel#trackLine, QLabel#trackWhy {{ color: {MUTED}; }}
+QLabel#mixesHeading {{ font-size: 16px; font-weight: 700; padding-top: 6px; }}
+QPushButton[small="true"] {{ padding: 0 14px; {small} }}
+QListWidget#mixes {{ background: transparent; border: 0; padding: {FOCUS}px; }}
+QListWidget#mixes:focus {{ border: {FOCUS}px solid {HONEY}; padding: 0; }}
+QPushButton#panelFold {{ background: {PANEL}; border-color: {PANEL}; padding: 0; min-width: 24px; max-width: 24px; }}
+QPushButton#panelFold:hover {{ background: {RAISED}; border-color: {RAISED}; }}
+QPushButton#panelFold:focus {{ border-color: {INK}; }}
 QFrame#titleBlock[place="fog"] {{ background: {FOG}; }}
 QFrame#titleBlock[place="honey"] {{ background: {HONEY}; }}
 QFrame#titleBlock[place="cream"] {{ background: {CREAM}; }}
