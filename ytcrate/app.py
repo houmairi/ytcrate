@@ -71,7 +71,7 @@ PICK_GENRE = "Pick a genre above, or type one under Other genre"
 NO_FOLLOWED = "None yet: open a playlist from Genres or paste a link, then Follow"
 FOUND = "found on YouTube"  # after the count of a search's or track radio's tracks
 SET_CHANNEL = "Set your YouTube channel…"
-# First start and About box: the user's part (README, "Legal")
+# First start and About box: the user's part (docs/details.md, "Legal")
 LEGAL = (
     "Only download what you have the right to (your own uploads, Creative Commons, free"
     " downloads the artist offers, or with permission); YouTube's terms apply, and playing"
