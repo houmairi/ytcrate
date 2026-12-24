@@ -15,7 +15,7 @@ from PySide6.QtCore import (
     QByteArray, QItemSelectionModel, QMimeData, QProcess, QProcessEnvironment, QSettings, QSize,
     QStandardPaths, Qt, QTimer, QUrl,
 )
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter,
@@ -2227,6 +2227,30 @@ def legal_notice(settings: QSettings, parent=None) -> bool:
     return True
 
 
+# The app icon drawn at each size by packaging/make_icons.py (up to 32 px the simpler picture)
+ICONS = Path(__file__).resolve().parent / "assets" / "icons"
+ICON_SIZES = [16, 24, 32, 48, 64, 128, 256]
+
+
+def window_icon() -> QIcon:
+    """The app icon for title bars, task bars and window lists: Qt picks the size closest to the one asked for."""
+    icon = QIcon()
+    for size in ICON_SIZES:
+        icon.addFile(str(ICONS / f"ytcrate-{size}.png"), QSize(size, size))
+    return icon
+
+
+def own_taskbar_button():
+    """Windows, from a checkout: the task bar groups the window under its own icon, not python.exe's
+    (the downloadable app is ytcrate.exe, which has the icon)."""
+    if system.WINDOWS and not system.frozen():
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("houmairi.ytcrate")
+        except (AttributeError, OSError):
+            pass
+
+
 def main(args: list[str] | None = None):
     args = [a for a in (sys.argv[1:] if args is None else args) if not a.startswith("-psn_")]  # old macOS
     system.setup_path()
@@ -2237,9 +2261,11 @@ def main(args: list[str] | None = None):
         sys.exit(f"Not a folder: {music}")
     if only_sync:
         sys.exit(sync_mixxx(music))
+    own_taskbar_button()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ytcrate")
     app.setDesktopFileName("ytcrate")
+    app.setWindowIcon(window_icon())
     theme.apply(app)
     settings = QSettings("ytcrate", "ytcrate")
     if not legal_notice(settings):
